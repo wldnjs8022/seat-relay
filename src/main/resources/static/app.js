@@ -5,6 +5,7 @@ const POLL_MS = 1000;
 const SILENT_AFTER_MS = 5000;
 const OFFERS_SHOWN = 5;
 const LINE_SHOWN = 10;
+const AHEAD_COUNTED = 1000; // 서버는 앞사람을 여기까지만 센다(BoardReader).
 const MARGIN_MS = 1000; // 내 차례의 남은 시간은 이만큼 짧게 보여 준다. 누른 것이 서버에 닿고 차례를 기다릴 시간이다.
 const DEMO_SHOW = { title: '겨울 콘서트', rows: 6, seatsPerRow: 12, closesInMinutes: 60 };
 const NAMES = ['minji', 'seojun', 'haeun', 'doyun', 'jiwoo', 'yejun', 'sua', 'siwoo', 'ara', 'juwon', 'nari', 'taeo',
@@ -241,7 +242,8 @@ function renderMe() {
   const rejoin = () => join(me.userId);
 
   if (status === 'WAITING') {
-    box.replaceChildren(say(strong(me.userId), ' 님 앞에 ', strong(`${place.ahead}명`), '이 있습니다.'),
+    const ahead = place.ahead < AHEAD_COUNTED ? `${place.ahead}명` : `${AHEAD_COUNTED.toLocaleString()}명 이상`;
+    box.replaceChildren(say(strong(me.userId), ' 님 앞에 ', strong(ahead), '이 있습니다.'),
       button('그만 기다리기', () => api('DELETE', `/api/waitings/${me.waitingId}`, { as: me.userId })));
   } else if (status === 'OFFERED') {
     const left = strong('');

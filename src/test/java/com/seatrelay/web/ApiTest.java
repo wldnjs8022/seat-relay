@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
@@ -21,6 +22,8 @@ class ApiTest {
 
     @Autowired
     MockMvcTester mvc;
+    @Autowired
+    JdbcClient jdbc;
 
     int showId;
 
@@ -99,6 +102,16 @@ class ApiTest {
         assertThat(this.<Integer>read(postJoin(showId, "kim", "1"), 200, "$.waitingId")).isEqualTo(kim);
         assertThat(this.<Integer>board("$.waitingCount")).isZero();
         assertThat(this.<Integer>read(postJoin(showId, "kim", "2"), 200, "$.waitingId")).isGreaterThan(kim);
+    }
+
+    @Test
+    void someoneFarBackIsOnlyToldThatAThousandOrMoreAreAhead() {
+        jdbc.sql("""
+                        INSERT INTO waitings (show_id, user_id, status, joined_at)
+                        SELECT :showId, 'person-' || n, 'WAITING', now() FROM generate_series(1, 1200) n
+                        """).param("showId", showId).update();
+
+        assertThat(this.<Integer>place(join("kim"), "kim", "$.ahead")).isEqualTo(1000);
     }
 
     @Test

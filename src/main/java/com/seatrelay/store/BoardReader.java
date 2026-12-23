@@ -16,6 +16,11 @@ public class BoardReader {
 
     private static final int LINE_SHOWN = 30;
     private static final int MOVES_SHOWN = 40;
+    /**
+     * 앞사람은 여기까지만 센다. 줄이 10만 명일 때 끝까지 세면 한 번에 9ms쯤 걸린다. 그중 천 명만 화면을 켜 두고 1초마다 물어도 DB가 세는
+     * 일로 바빠져서, 마감이 지난 제안을 제때 넘기지 못했다.
+     */
+    private static final int AHEAD_COUNTED = 1000;
 
     public enum SeatState { TAKEN, OFFERED, EMPTY }
 
@@ -39,7 +44,11 @@ public class BoardReader {
     public record Holder(long assignmentId, String status, Long waitingId, String userId, Instant from, Instant until) {
     }
 
-    /** 대기 하나의 지금 모습. offer는 답할 차례일 때만 있다. */
+    /**
+     * 대기 하나의 지금 모습. offer는 답할 차례일 때만 있다.
+     *
+     * @param ahead 내 앞에 있는 사람의 수. {@value #AHEAD_COUNTED}이면 그보다 많을 수도 있다.
+     */
     public record Place(long waitingId, long showId, String status, int ahead, OpenOffer offer, Instant now) {
     }
 
@@ -154,8 +163,10 @@ public class BoardReader {
                         SELECT w.id, w.show_id, w.status, w.offers, clock_timestamp() AS now,
                                a.id AS assignment_id, s.label, a.expires_at,
                                CASE WHEN w.status = 'WAITING' THEN
-                                   (SELECT count(*) FROM waitings ahead
-                                    WHERE ahead.show_id = w.show_id AND ahead.status = 'WAITING' AND ahead.id < w.id)
+                                   (SELECT count(*) FROM
+                                        (SELECT 1 FROM waitings ahead
+                                         WHERE ahead.show_id = w.show_id AND ahead.status = 'WAITING' AND ahead.id < w.id
+                                         LIMIT :most) counted)
                                ELSE 0 END AS ahead
                         FROM waitings w
                         LEFT JOIN assignments a ON a.waiting_id = w.id AND a.status = 'OFFERED'
@@ -164,6 +175,7 @@ public class BoardReader {
                         """)
                 .param("waitingId", waitingId)
                 .param("userId", userId)
+                .param("most", AHEAD_COUNTED)
                 .query((rs, row) -> {
                     Long assignmentId = rs.getObject("assignment_id", Long.class);
                     OpenOffer offer = assignmentId == null ? null

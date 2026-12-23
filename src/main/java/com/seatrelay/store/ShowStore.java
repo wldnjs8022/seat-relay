@@ -36,11 +36,16 @@ public class ShowStore {
         return new Show(rs.getLong("id"), rs.getString("title"), JdbcRelayStore.instant(rs, "offers_close_at"));
     }
 
-    /** 마감이 지났는데 아직 끝나지 않은 제안이 있는 공연. 오래 밀린 공연부터다. */
+    /**
+     * 마감이 지났는데 아직 끝나지 않은 제안이 있는 공연. 오래 밀린 공연부터다.
+     *
+     * <p>여기서는 clock_timestamp()가 아니라 now()다. 트랜잭션 없이 도는 문장이라 now()도 지금이고, clock_timestamp()로는
+     * PostgreSQL이 마감 인덱스를 범위로 읽지 못해 열린 제안을 모두 읽는다.
+     */
     public List<Long> findIdsWithOverdueOffers() {
         return jdbc.sql("""
                         SELECT show_id FROM assignments
-                        WHERE status = 'OFFERED' AND expires_at <= clock_timestamp()
+                        WHERE status = 'OFFERED' AND expires_at <= now()
                         GROUP BY show_id
                         ORDER BY min(expires_at)
                         """)
