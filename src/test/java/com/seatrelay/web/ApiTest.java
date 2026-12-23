@@ -105,13 +105,14 @@ class ApiTest {
     }
 
     @Test
-    void someoneFarBackIsOnlyToldThatAThousandOrMoreAreAhead() {
+    void peopleInALongLineAreCountedOnlyUpToAThousand() {
         jdbc.sql("""
                         INSERT INTO waitings (show_id, user_id, status, joined_at)
                         SELECT :showId, 'person-' || n, 'WAITING', now() FROM generate_series(1, 1200) n
                         """).param("showId", showId).update();
 
         assertThat(this.<Integer>place(join("kim"), "kim", "$.ahead")).isEqualTo(1000);
+        assertThat(this.<Integer>board("$.waitingCount")).isEqualTo(1000);
     }
 
     @Test

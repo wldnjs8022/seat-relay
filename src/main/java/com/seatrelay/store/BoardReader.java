@@ -17,13 +17,14 @@ public class BoardReader {
     private static final int LINE_SHOWN = 30;
     private static final int MOVES_SHOWN = 40;
     /**
-     * 앞사람은 여기까지만 센다. 줄이 10만 명일 때 끝까지 세면 한 번에 9ms쯤 걸린다. 그중 천 명만 화면을 켜 두고 1초마다 물어도 DB가 세는
+     * 줄 선 사람은 여기까지만 센다. 줄이 10만 명일 때 끝까지 세면 한 번에 9ms쯤 걸린다. 그중 천 명만 화면을 켜 두고 1초마다 물어도 DB가 세는
      * 일로 바빠져서, 마감이 지난 제안을 제때 넘기지 못했다.
      */
-    private static final int AHEAD_COUNTED = 1000;
+    private static final int COUNTED = 1000;
 
     public enum SeatState { TAKEN, OFFERED, EMPTY }
 
+    /** @param waitingCount 줄에서 기다리는 사람의 수. {@value #COUNTED}이면 그보다 많을 수도 있다. */
     public record Board(Show show, Instant now, List<BoardSeat> seats, List<Person> line, int waitingCount,
             List<Move> moves) {
     }
@@ -47,7 +48,7 @@ public class BoardReader {
     /**
      * 대기 하나의 지금 모습. offer는 답할 차례일 때만 있다.
      *
-     * @param ahead 내 앞에 있는 사람의 수. {@value #AHEAD_COUNTED}이면 그보다 많을 수도 있다.
+     * @param ahead 내 앞에 있는 사람의 수. {@value #COUNTED}이면 그보다 많을 수도 있다.
      */
     public record Place(long waitingId, long showId, String status, int ahead, OpenOffer offer, Instant now) {
     }
@@ -114,8 +115,12 @@ public class BoardReader {
     }
 
     private int waitingCount(long showId) {
-        return jdbc.sql("SELECT count(*) FROM waitings WHERE show_id = :showId AND status = 'WAITING'")
+        return jdbc.sql("""
+                        SELECT count(*) FROM
+                            (SELECT 1 FROM waitings WHERE show_id = :showId AND status = 'WAITING' LIMIT :most) counted
+                        """)
                 .param("showId", showId)
+                .param("most", COUNTED)
                 .query(Integer.class)
                 .single();
     }
@@ -175,7 +180,7 @@ public class BoardReader {
                         """)
                 .param("waitingId", waitingId)
                 .param("userId", userId)
-                .param("most", AHEAD_COUNTED)
+                .param("most", COUNTED)
                 .query((rs, row) -> {
                     Long assignmentId = rs.getObject("assignment_id", Long.class);
                     OpenOffer offer = assignmentId == null ? null
