@@ -28,10 +28,13 @@ public final class RelayEngine {
 
     private final RelayStore store;
     private final OfferWindow window;
+    private final int maxOffers;
 
-    public RelayEngine(RelayStore store, OfferWindow window) {
+    /** @param maxOffers 한 번 줄을 서서 받을 수 있는 제안의 수 */
+    public RelayEngine(RelayStore store, OfferWindow window, int maxOffers) {
         this.store = store;
         this.window = window;
+        this.maxOffers = maxOffers;
     }
 
     /**
@@ -114,13 +117,20 @@ public final class RelayEngine {
         return assignment(show, assignmentId, userId);
     }
 
-    /** 제안을 거절한다. 같은 순번으로 줄에 돌아가고, 이 좌석은 다시 제안받지 않는다. */
+    /**
+     * 제안을 거절한다. 같은 순번으로 줄에 돌아가고, 이 좌석은 다시 제안받지 않는다. 마지막 제안이었으면 줄에서 나간다. 끝까지 끌다가 거절하기를
+     * 되풀이하는 사람이 앞에 몇 명만 있어도 좌석이 마감까지 그 사이를 돌다가 비기 때문이다.
+     */
     public Assignment decline(Show show, long assignmentId, String userId, Instant now) {
         Assignment offer = assignment(show, assignmentId, userId);
         switch (offer.status()) {
             case OFFERED -> {
                 store.release(requireInTime(show, offer, now), AssignmentStatus.DECLINED, now);
-                store.returnToLine(offer.waitingId());
+                if (waiting(show, offer.waitingId(), userId).offers() < maxOffers) {
+                    store.returnToLine(offer.waitingId());
+                } else {
+                    store.leaveLine(offer.waitingId(), WaitingStatus.LEFT, now);
+                }
                 offerEmptySeats(show, now);
             }
             case DECLINED -> {
@@ -221,7 +231,7 @@ public final class RelayEngine {
     }
 
     private static RelayException expired() {
-        return new RelayException(Code.OFFER_EXPIRED, "제안 시간이 지나 좌석이 다음 사람에게 넘어갔습니다.");
+        return new RelayException(Code.OFFER_EXPIRED, "답할 시간이 지나 좌석이 다음 사람에게 넘어갔습니다.");
     }
 
     private static RelayException alreadyAnswered() {

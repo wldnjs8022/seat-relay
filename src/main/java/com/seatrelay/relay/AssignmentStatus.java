@@ -8,7 +8,7 @@ public enum AssignmentStatus {
     CONFIRMED,
     /** 제안받은 사람이 거절했다. */
     DECLINED,
-    /** 제안 시간이 지났다. */
+    /** 답할 시간이 지났다. */
     EXPIRED,
     /** 확정된 예매를 취소했다. */
     CANCELLED;

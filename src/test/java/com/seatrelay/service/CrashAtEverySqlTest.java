@@ -333,7 +333,7 @@ class CrashAtEverySqlTest {
         private RelayService server(DataSource dataSource, PlatformTransactionManager transactions) {
             JdbcClient client = JdbcClient.create(dataSource);
             return new RelayService(new JdbcRelayStore(client), new ShowStore(client), new ShowLock(client),
-                    new RelayProperties(request.window, Duration.ZERO), transactions);
+                    new RelayProperties(request.window, 2, Duration.ZERO), transactions);
         }
 
         private void sendAgainToAnotherServer() {

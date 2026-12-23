@@ -77,6 +77,20 @@ class ApiTest {
     }
 
     @Test
+    void theSecondOfferIsTheLastAndDecliningItLeavesTheLine() {
+        int kim = join("kim");
+        cancelSeat(0);
+        assertThat(this.<Boolean>place(kim, "kim", "$.offer.last")).isFalse();
+        read(post("/api/assignments/" + place(kim, "kim", "$.offer.assignmentId") + "/decline", "kim", null), 200, "$.status");
+        assertThat(this.<String>place(kim, "kim", "$.status")).isEqualTo("WAITING");
+
+        cancelSeat(1);
+        assertThat(this.<Boolean>place(kim, "kim", "$.offer.last")).isTrue();
+        read(post("/api/assignments/" + place(kim, "kim", "$.offer.assignmentId") + "/decline", "kim", null), 200, "$.status");
+        assertThat(this.<String>place(kim, "kim", "$.status")).isEqualTo("LEFT");
+    }
+
+    @Test
     void theSameJoinSentAgainReturnsTheSamePlace() {
         int kim = read(postJoin(showId, "kim", "1"), 200, "$.waitingId");
 

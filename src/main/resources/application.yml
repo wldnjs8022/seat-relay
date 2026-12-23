@@ -37,10 +37,13 @@ management:
 relay:
   # 응답 헤더 X-Served-By에 적힌다. 컨테이너에서는 호스트 이름(app-1, app-2)이다.
   server-name: ${HOSTNAME:local}
-  # 한 사람에게 답할 시간. min(max(남은 시간 / rounds, min), max)이다. rounds가 1이면 늘 max다.
+  # 한 사람에게 답할 시간. 공연 마감까지 남은 시간을 rounds명이 나눠 갖는다고 보고 한 사람 몫을 주되, min보다 짧거나 max보다 길게 주지
+  # 않는다. min도 남지 않았으면 제안하지 않는다. 이 값을 고른 까닭은 docs/adr/0002-offer-window.md에 있다.
   offer-window:
-    min: 1m
-    max: 5m
-    rounds: 6
+    min: 2m
+    max: 8h
+    rounds: 2
+  # 한 번 줄을 서서 받을 수 있는 제안의 수. 마지막 제안을 거절하면 줄에서 빠진다.
+  max-offers: 2
   # 마감이 지난 제안을 찾아 도는 간격. 앞 차례가 끝나고 이만큼 쉰 뒤 다시 돈다.
   sweep-interval: 500ms

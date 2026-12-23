@@ -14,7 +14,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * 공연 하나를 담는 메모리 저장소. 규칙의 단위 테스트, PostgreSQL 저장소와 견주기, 제안 시간 시뮬레이션에서 쓴다.
+ * 공연 하나를 담는 메모리 저장소. 규칙의 단위 테스트, PostgreSQL 저장소와 견주기, 답할 시간 시뮬레이션에서 쓴다.
  *
  * <p>좌석 번호는 1부터다. 만들면 좌석마다 처음 예매한 사람("buyer-1", "buyer-2", ...)의 확정된 배정이 하나씩 있다. 잠금이 없으므로
  * 한 스레드에서만 쓴다.
@@ -97,7 +97,7 @@ public class InMemoryRelayStore implements RelayStore {
         if (standing.isPresent()) {
             return standing.get();
         }
-        Waiting joined = new Waiting(waitings.size() + 1, showId, userId, requestId, WaitingStatus.WAITING, now, null);
+        Waiting joined = new Waiting(waitings.size() + 1, showId, userId, requestId, WaitingStatus.WAITING, 0, now, null);
         waitings.put(joined.id(), joined);
         line.add(joined.id());
         return joined;
@@ -130,7 +130,8 @@ public class InMemoryRelayStore implements RelayStore {
         emptySeats.remove(seat);
         seats.put(seat.id(), new Seat(seat.id(), null));
         line.remove(waiting.id());
-        put(waiting, WaitingStatus.OFFERED, null);
+        waitings.put(waiting.id(), new Waiting(waiting.id(), waiting.showId(), waiting.userId(), waiting.requestId(),
+                WaitingStatus.OFFERED, waiting.offers() + 1, waiting.joinedAt(), null));
     }
 
     @Override
@@ -184,6 +185,6 @@ public class InMemoryRelayStore implements RelayStore {
 
     private void put(Waiting waiting, WaitingStatus status, Instant endedAt) {
         waitings.put(waiting.id(), new Waiting(waiting.id(), waiting.showId(), waiting.userId(), waiting.requestId(),
-                status, waiting.joinedAt(), endedAt));
+                status, waiting.offers(), waiting.joinedAt(), endedAt));
     }
 }

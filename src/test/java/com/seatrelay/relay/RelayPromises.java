@@ -36,7 +36,7 @@ public final class RelayPromises {
     /**
      * P1~P5를 어긴 것을 한 줄씩 돌려준다. 비어 있으면 모두 지켰다. 줄은 "P1 ", "P4 "처럼 약속의 번호로 시작한다.
      *
-     * @param minWindow 제안 시간의 최솟값. 마감까지 이보다 적게 남으면 제안하지 않으므로 그때의 빈 좌석은 어긴 것이 아니다.
+     * @param minWindow 답할 시간의 최솟값. 마감까지 이보다 적게 남으면 제안하지 않으므로 그때의 빈 좌석은 어긴 것이 아니다.
      */
     public static List<String> broken(RelaySnapshot snapshot, Duration minWindow) {
         RelayPromises check = new RelayPromises(snapshot, minWindow);
@@ -59,6 +59,18 @@ public final class RelayPromises {
                 .filter(offer -> offer.expiresAt().plus(patience).isBefore(offer.endedAt() == null ? now : offer.endedAt()))
                 .map(offer -> "P6 offer " + offer.id() + " of seat " + offer.seatId() + " ended at " + offer.endedAt()
                         + ", more than " + patience + " after " + offer.expiresAt())
+                .toList();
+    }
+
+    /**
+     * 답할 시간을 새로 받은 제안. 마감을 10초 넘게 지나서야 발견하면 만료하지 않고 마감을 미루므로 {@link #late}로는 보이지 않는다. 답할 시간이
+     * {@code window}로 고정이고 서버가 하나라도 살아 있었다면 비어 있어야 한다.
+     */
+    public static List<String> prolonged(RelaySnapshot snapshot, Duration window) {
+        return snapshot.assignments().stream()
+                .filter(offer -> offer.waitingId() != null && offer.offeredAt().plus(window).isBefore(offer.expiresAt()))
+                .map(offer -> "P6 offer " + offer.id() + " of seat " + offer.seatId() + " was made at " + offer.offeredAt()
+                        + " but got time until " + offer.expiresAt())
                 .toList();
     }
 
@@ -99,6 +111,9 @@ public final class RelayPromises {
             if (!matches) {
                 broken.add("P2 waiting " + waiting.id() + " is " + waiting.status() + " but its offers are "
                         + offers.stream().map(Assignment::status).toList());
+            }
+            if (waiting.offers() != offers.size()) {
+                broken.add("P2 waiting " + waiting.id() + " counts " + waiting.offers() + " offers but got " + offers.size());
             }
             Set<Long> seats = new HashSet<>();
             for (Assignment offer : offers) {

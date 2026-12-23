@@ -245,8 +245,10 @@ function renderMe() {
     const left = strong('');
     left.className = 'num';
     left.dataset.expiresAt = place.offer.expiresAt;
-    box.replaceChildren(say(strong(place.offer.seat), ' 좌석이 왔습니다. ', left, ' 안에 답해 주세요.'),
-      button('거절', () => answerOffer(place.offer.assignmentId, me.userId, 'decline')),
+    const { seat, last } = place.offer;
+    box.replaceChildren(
+      say(strong(seat), ' 좌석이 왔습니다. ', left, ' 안에 답해 주세요.', last ? ' 이번에 거절하면 줄에서 빠집니다.' : ''),
+      button(last ? '거절하고 나가기' : '거절', () => answerOffer(place.offer.assignmentId, me.userId, 'decline')),
       button('수락', () => answerOffer(place.offer.assignmentId, me.userId, 'accept'), true));
   } else if (status === 'SEATED') {
     box.replaceChildren(say(strong(ticket.label), ' 좌석을 이어받았습니다.'),

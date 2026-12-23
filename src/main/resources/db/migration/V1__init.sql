@@ -29,6 +29,7 @@ CREATE TABLE waitings (
     user_id    text        NOT NULL,
     request_id text        NOT NULL,
     status     text        NOT NULL CHECK (status IN ('WAITING', 'OFFERED', 'SEATED', 'LAPSED', 'LEFT')),
+    offers     int         NOT NULL DEFAULT 0, -- 지금까지 받은 제안의 수
     joined_at  timestamptz NOT NULL,
     ended_at   timestamptz,
     UNIQUE (show_id, id),

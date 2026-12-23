@@ -11,7 +11,7 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 
 /**
- * 규칙을 메모리 저장소와 손으로 돌리는 시각으로 확인한다. 좌석이 셋인 매진 공연이고, 제안 시간은 늘 5분이다.
+ * 규칙을 메모리 저장소와 손으로 돌리는 시각으로 확인한다. 좌석이 셋인 매진 공연이고, 답할 시간은 늘 5분이다.
  */
 class RelayEngineTest {
 
@@ -21,7 +21,7 @@ class RelayEngineTest {
     private final Show show = new Show(1, "겨울 공연", START.plus(Duration.ofHours(10)));
     private final InMemoryRelayStore store = new InMemoryRelayStore(show, 3, START.minus(Duration.ofDays(30)));
     private final RelayEngine engine =
-            new RelayEngine(store, new OfferWindow(Duration.ofMinutes(1), WINDOW, 1));
+            new RelayEngine(store, new OfferWindow(Duration.ofMinutes(1), WINDOW, 1), 2);
 
     private Instant now = START;
     private int requests;
@@ -115,22 +115,42 @@ class RelayEngineTest {
         Waiting kim = join("kim");
         Waiting lee = join("lee");
         cancel(1);
-        long declined = openOffer(kim).id();
 
-        engine.decline(show, declined, "kim", now);
+        engine.decline(show, openOffer(kim).id(), "kim", now);
         assertThat(status(kim)).isEqualTo(WaitingStatus.WAITING);
         assertThat(openOffer(lee).seatId()).isEqualTo(1);
+
+        // lee가 거절해도 더 앞에 선 kim에게 돌아오지 않는다.
+        engine.decline(show, openOffer(lee).id(), "lee", now);
+        assertThat(store.findOpenOffer(kim.id())).isEmpty();
+        assertThat(store.hasEmptySeat(show.id())).isTrue();
 
         // 다음 취소표는 여전히 맨 앞인 kim에게 간다.
         cancel(2);
         assertThat(openOffer(kim).seatId()).isEqualTo(2);
+        assertThat(store.findOpenOffer(lee.id())).isEmpty();
+    }
 
-        // lee가 1번 좌석을 거절해도 kim에게 돌아오지 않는다.
+    @Test
+    void decliningTheLastOfferMeansLeavingTheLine() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
         engine.decline(show, openOffer(kim).id(), "kim", now);
-        engine.decline(show, openOffer(lee).id(), "lee", now);
-        assertThat(openOffer(lee).seatId()).isEqualTo(2);
-        assertThat(store.findOpenOffer(kim.id())).isEmpty();
-        assertThat(store.hasEmptySeat(show.id())).isTrue();
+        engine.accept(show, openOffer(lee).id(), "lee", now);
+        cancel(2);
+        long last = openOffer(kim).id();
+
+        Assignment declined = engine.decline(show, last, "kim", now);
+
+        assertThat(declined.status()).isEqualTo(AssignmentStatus.DECLINED);
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LEFT);
+        assertThat(engine.decline(show, last, "kim", now)).isEqualTo(declined);
+        // 다시 서면 새로 선 것이다. 전에 거절한 좌석도 받을 수 있고, 제안도 처음부터 센다.
+        Waiting again = engine.join(show, "kim", "kim-again", now);
+        assertThat(openOffer(again).seatId()).isEqualTo(2);
+        engine.decline(show, openOffer(again).id(), "kim", now);
+        assertThat(status(again)).isEqualTo(WaitingStatus.WAITING);
     }
 
     @Test

@@ -21,30 +21,35 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
+import java.util.Queue;
 import java.util.SplittableRandom;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 
 /**
  * 서버 두 대에 온갖 요청을 한꺼번에 쏟아붓고, 끝난 뒤 표만 읽어 약속이 한 번도 깨지지 않았는지 본다.
  *
- * <p>제안 시간이 아주 짧아서 수락, 거절, 만료, 나가기가 끊임없이 겹친다.
+ * <p>답할 시간이 아주 짧아서 수락, 거절, 만료, 나가기가 끊임없이 겹친다.
  */
 @IntegrationTest
 class StormTest {
 
     private static final Duration WINDOW = Duration.ofMillis(80);
+    /** 적어도 이만큼은 몰아친다. 컴퓨터가 바빠서 그사이 충분히 섞이지 않았으면 섞일 때까지 더 몰아친다. */
     private static final Duration STORM = Duration.ofSeconds(3);
     private static final int SHOWS = 3;
     private static final int THREADS = 12;
@@ -54,6 +59,8 @@ class StormTest {
     private static final class Server implements AutoCloseable {
 
         private final HikariDataSource pool = new HikariDataSource();
+        /** 스위퍼는 오류를 로그에만 남기고 넘어간다. 잠금이 빠져서 난 오류도 그렇게 묻히므로 따로 모은다. */
+        private final Queue<RuntimeException> sweepErrors = new ConcurrentLinkedQueue<>();
         private final RelayService relay;
         private final OfferSweeper sweeper;
 
@@ -63,7 +70,19 @@ class StormTest {
             JdbcClient jdbc = JdbcClient.create(pool);
             ShowStore shows = new ShowStore(jdbc);
             relay = new RelayService(new JdbcRelayStore(jdbc), shows, new ShowLock(jdbc),
-                    new RelayProperties(new OfferWindow(WINDOW, WINDOW, 1), Duration.ZERO), new JdbcTransactionManager(pool));
+                    new RelayProperties(new OfferWindow(WINDOW, WINDOW, 1), 2, Duration.ZERO), new JdbcTransactionManager(pool)) {
+                @Override
+                public int expireOverdue(long showId, int limit) {
+                    try {
+                        return super.expireOverdue(showId, limit);
+                    } catch (PessimisticLockingFailureException e) {
+                        throw e;
+                    } catch (RuntimeException e) {
+                        sweepErrors.add(e);
+                        throw e;
+                    }
+                }
+            };
             sweeper = new OfferSweeper(shows, relay);
         }
 
@@ -83,11 +102,11 @@ class StormTest {
             List<Long> shows = IntStream.range(0, SHOWS).mapToObj(i -> new ShowStore(jdbc)
                     .createSoldOut("storm " + i, Instant.now().plus(Duration.ofHours(1)), 1, 5)).toList();
 
-            Instant end = Instant.now().plus(STORM);
+            AtomicBoolean over = new AtomicBoolean();
             List<Future<?>> running = new ArrayList<>();
             for (Server server : List.of(one, two)) {
                 running.add(threads.submit(() -> {
-                    while (Instant.now().isBefore(end)) {
+                    while (!over.get()) {
                         server.sweeper.sweep();
                     }
                 }));
@@ -95,11 +114,17 @@ class StormTest {
             for (int thread = 0; thread < THREADS; thread++) {
                 SplittableRandom random = new SplittableRandom(thread);
                 running.add(threads.submit(() -> {
-                    while (Instant.now().isBefore(end)) {
+                    while (!over.get()) {
                         long showId = shows.get(random.nextInt(SHOWS));
                         doSomething(random.nextBoolean() ? one.relay : two.relay, jdbc, showId, random);
                     }
                 }));
+            }
+            try {
+                await().pollDelay(STORM).atMost(Duration.ofSeconds(30)).until(() -> running.stream().anyMatch(Future::isDone)
+                        || shows.stream().allMatch(showId -> isMixed(JdbcSnapshots.read(jdbc, showId))));
+            } finally {
+                over.set(true);
             }
             for (Future<?> done : running) {
                 // 규칙이 거절한 것 말고 다른 예외가 났으면 여기서 다시 던져진다.
@@ -112,23 +137,25 @@ class StormTest {
                         .query(Boolean.class).single();
             });
 
+            assertThat(one.sweepErrors).isEmpty();
+            assertThat(two.sweepErrors).isEmpty();
             for (long showId : shows) {
                 RelaySnapshot after = JdbcSnapshots.read(jdbc, showId);
                 assertThat(RelayPromises.broken(after, WINDOW)).isEmpty();
                 assertThat(RelayPromises.late(after, Instant.now(), Duration.ofSeconds(2))).isEmpty();
-                // 끝난 까닭이 고루 섞이지 않았다면 겹치게 하지 못한 것이다.
-                assertThat(Map.of(
-                        "accepted", count(after, offer -> offer.waitingId() != null && offer.confirmedAt() != null),
-                        "declined", count(after, offer -> offer.status() == AssignmentStatus.DECLINED),
-                        "expired", count(after, offer -> offer.status() == AssignmentStatus.EXPIRED),
-                        "cancelled", count(after, offer -> offer.status() == AssignmentStatus.CANCELLED)))
-                        .allSatisfy((what, times) -> assertThat(times).as(what).isGreaterThan(5));
+                assertThat(RelayPromises.prolonged(after, WINDOW)).isEmpty();
             }
         }
     }
 
-    private static long count(RelaySnapshot snapshot, Predicate<Assignment> what) {
-        return snapshot.assignments().stream().filter(what).count();
+    /** 수락, 거절, 만료, 취소가 고루 나왔는가. 그러지 않았다면 겹치게 하지 못한 것이다. */
+    private static boolean isMixed(RelaySnapshot snapshot) {
+        return Stream.<Predicate<Assignment>>of(
+                        offer -> offer.waitingId() != null && offer.confirmedAt() != null,
+                        offer -> offer.status() == AssignmentStatus.DECLINED,
+                        offer -> offer.status() == AssignmentStatus.EXPIRED,
+                        assignment -> assignment.status() == AssignmentStatus.CANCELLED)
+                .allMatch(what -> snapshot.assignments().stream().filter(what).count() > 10);
     }
 
     /** 아무나 골라 지금 할 수 있는 일을 하나 시킨다. 고른 뒤에 상태가 바뀌어 거절당하는 일도 흔하다. */

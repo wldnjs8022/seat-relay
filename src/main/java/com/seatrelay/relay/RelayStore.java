@@ -7,7 +7,7 @@ import java.util.Optional;
 /**
  * 좌석, 대기, 배정을 읽고 쓰는 곳. 규칙은 모른다. 규칙은 {@link RelayEngine}에 있다.
  *
- * <p>서버는 PostgreSQL(JdbcRelayStore)을 쓰고, 규칙의 단위 테스트와 제안 시간 시뮬레이션은 메모리 저장소를 쓴다. 둘이 같게
+ * <p>서버는 PostgreSQL(JdbcRelayStore)을 쓰고, 규칙의 단위 테스트와 답할 시간 시뮬레이션은 메모리 저장소를 쓴다. 둘이 같게
  * 움직이는지는 같은 일을 시켜 견주는 테스트가 확인한다.
  */
 public interface RelayStore {
@@ -36,7 +36,7 @@ public interface RelayStore {
      */
     Optional<Match> nextMatch(long showId);
 
-    /** 제안을 만든다. 좌석은 주인이 생기고 대기는 OFFERED가 된다. */
+    /** 제안을 만든다. 좌석은 주인이 생기고, 대기는 OFFERED가 되고 받은 제안의 수가 하나 는다. */
     void offer(Match match, Instant now, Instant expiresAt);
 
     /** 열린 제안의 마감을 미룬다. 마감이 바뀐 제안을 돌려준다. */
@@ -48,7 +48,7 @@ public interface RelayStore {
     /** 배정을 끝내고 좌석을 비운다. */
     void release(Assignment assignment, AssignmentStatus endedAs, Instant now);
 
-    /** 제안에 답한 사람을 원래 순번으로 돌려보낸다. */
+    /** 제안을 거절한 사람을 원래 순번으로 돌려보낸다. */
     void returnToLine(long waitingId);
 
     /** 줄에서 뺀다. */

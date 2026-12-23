@@ -41,7 +41,7 @@ public class RelayService {
 
     public RelayService(RelayStore store, ShowStore shows, ShowLock lock, RelayProperties properties,
             PlatformTransactionManager transactionManager) {
-        this.engine = new RelayEngine(store, properties.offerWindow());
+        this.engine = new RelayEngine(store, properties.offerWindow(), properties.maxOffers());
         this.store = store;
         this.shows = shows;
         this.lock = lock;

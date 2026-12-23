@@ -95,7 +95,7 @@ class RelayPromisesTest {
     void anOfferLeftOpenLongAfterItsDeadlineBreaksP6AndNothingElse() {
         // 아무도 만료하지 않는다. 좌석은 "제안 중"이라 빈 것이 아니므로 P1~P5로는 보이지 않는다.
         InMemoryRelayStore store = new InMemoryRelayStore(SHOW, 3, START);
-        RelayEngine engine = new RelayEngine(store, WINDOW);
+        RelayEngine engine = new RelayEngine(store, WINDOW, 2);
         engine.join(SHOW, "a", "1", START);
         engine.join(SHOW, "b", "1", START.plusSeconds(1));
         engine.cancel(SHOW, 1, "buyer-1", START.plusSeconds(2));
@@ -111,6 +111,22 @@ class RelayPromisesTest {
         assertThat(RelayPromises.late(store.snapshot(), deadline.plusSeconds(6), patience)).hasSize(1);
     }
 
+    @Test
+    void anOfferThatGotNewTimeIsNotLateButIsReported() {
+        // 스위퍼가 살아는 있는데 아주 가끔만 돈다. 마감이 미뤄져서 P6으로는 늦은 것이 보이지 않는다.
+        InMemoryRelayStore store = new InMemoryRelayStore(SHOW, 3, START);
+        RelayEngine engine = new RelayEngine(store, WINDOW, 2);
+        engine.join(SHOW, "a", "1", START);
+        engine.cancel(SHOW, 1, "buyer-1", START.plusSeconds(1));
+        assertThat(RelayPromises.prolonged(store.snapshot(), WINDOW.max())).isEmpty();
+
+        Instant found = store.findOpenOffer(1).orElseThrow().expiresAt().plusSeconds(60);
+        engine.expireOverdue(SHOW, found, 10);
+
+        assertThat(RelayPromises.late(store.snapshot(), found, Duration.ofSeconds(1))).isEmpty();
+        assertThat(RelayPromises.prolonged(store.snapshot(), WINDOW.max())).hasSize(1);
+    }
+
     private static InMemoryRelayStore sound() {
         return new InMemoryRelayStore(SHOW, 3, START);
     }
@@ -120,7 +136,7 @@ class RelayPromisesTest {
      * (6번), d가 받는다(7번).
      */
     private static RelaySnapshot play(InMemoryRelayStore store) {
-        RelayEngine engine = new RelayEngine(store, WINDOW);
+        RelayEngine engine = new RelayEngine(store, WINDOW, 2);
         Instant now = START;
         for (String user : List.of("a", "b", "c", "d")) {
             now = now.plusSeconds(1);

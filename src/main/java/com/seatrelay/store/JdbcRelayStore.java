@@ -139,7 +139,10 @@ public class JdbcRelayStore implements RelayStore {
         Waiting waiting = match.waiting();
         changeOne(jdbc.sql("UPDATE seats SET empty_since = NULL WHERE id = :seatId AND empty_since IS NOT NULL")
                 .param("seatId", match.seatId()));
-        changeOne(jdbc.sql("UPDATE waitings SET status = 'OFFERED' WHERE id = :waitingId AND status = 'WAITING'")
+        changeOne(jdbc.sql("""
+                        UPDATE waitings SET status = 'OFFERED', offers = offers + 1
+                        WHERE id = :waitingId AND status = 'WAITING'
+                        """)
                 .param("waitingId", waiting.id()));
         changeOne(jdbc.sql("""
                         INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
@@ -215,7 +218,8 @@ public class JdbcRelayStore implements RelayStore {
 
     static Waiting waiting(ResultSet rs, int row) throws SQLException {
         return new Waiting(rs.getLong("id"), rs.getLong("show_id"), rs.getString("user_id"), rs.getString("request_id"),
-                WaitingStatus.valueOf(rs.getString("status")), instant(rs, "joined_at"), instant(rs, "ended_at"));
+                WaitingStatus.valueOf(rs.getString("status")), rs.getInt("offers"), instant(rs, "joined_at"),
+                instant(rs, "ended_at"));
     }
 
     static Assignment assignment(ResultSet rs, int row) throws SQLException {

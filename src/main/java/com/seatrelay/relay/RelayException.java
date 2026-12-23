@@ -8,7 +8,7 @@ public class RelayException extends RuntimeException {
         NOT_FOUND,
         /** 마감이 가까워 이제 줄을 서도 제안받을 수 없다. */
         SHOW_CLOSED,
-        /** 제안 시간이 지났다. */
+        /** 답할 시간이 지났다. */
         OFFER_EXPIRED,
         /** 이미 다르게 답한 제안이다. */
         OFFER_ALREADY_ANSWERED,

@@ -177,7 +177,7 @@ class TwoStoresTest {
         private RelaySnapshot last;
 
         private Side(RelayStore store, RelaySnapshot start) {
-            this.engine = new RelayEngine(store, WINDOW);
+            this.engine = new RelayEngine(store, WINDOW, 2);
             this.last = start;
         }
 

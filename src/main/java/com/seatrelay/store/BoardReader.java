@@ -4,6 +4,7 @@ import com.seatrelay.relay.Show;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
@@ -48,15 +49,18 @@ public class BoardReader {
     public record Place(long waitingId, long showId, String status, int ahead, OpenOffer offer, Instant now) {
     }
 
-    public record OpenOffer(long assignmentId, String seat, Instant expiresAt) {
+    /** @param last 거절하면 줄에서 빠지는 마지막 제안인가 */
+    public record OpenOffer(long assignmentId, String seat, Instant expiresAt, boolean last) {
     }
 
     private final JdbcClient jdbc;
     private final ShowStore shows;
+    private final int maxOffers;
 
-    public BoardReader(JdbcClient jdbc, ShowStore shows) {
+    public BoardReader(JdbcClient jdbc, ShowStore shows, @Value("${relay.max-offers}") int maxOffers) {
         this.jdbc = jdbc;
         this.shows = shows;
+        this.maxOffers = maxOffers;
     }
 
     public List<Show> shows() {
@@ -148,7 +152,7 @@ public class BoardReader {
     /** 내 순번과 제안. 남의 대기면 없는 것으로 친다. */
     public Optional<Place> place(long waitingId, String userId) {
         return jdbc.sql("""
-                        SELECT w.id, w.show_id, w.status, clock_timestamp() AS now,
+                        SELECT w.id, w.show_id, w.status, w.offers, clock_timestamp() AS now,
                                a.id AS assignment_id, s.label, a.expires_at,
                                CASE WHEN w.status = 'WAITING' THEN
                                    (SELECT count(*) FROM waitings ahead
@@ -164,7 +168,8 @@ public class BoardReader {
                 .query((rs, row) -> {
                     Long assignmentId = rs.getObject("assignment_id", Long.class);
                     OpenOffer offer = assignmentId == null ? null
-                            : new OpenOffer(assignmentId, rs.getString("label"), JdbcRelayStore.instant(rs, "expires_at"));
+                            : new OpenOffer(assignmentId, rs.getString("label"), JdbcRelayStore.instant(rs, "expires_at"),
+                                    rs.getInt("offers") >= maxOffers);
                     return new Place(rs.getLong("id"), rs.getLong("show_id"), rs.getString("status"), rs.getInt("ahead"),
                             offer, JdbcRelayStore.instant(rs, "now"));
                 })
