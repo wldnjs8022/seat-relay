@@ -50,10 +50,17 @@ public final class RelayEngine {
      * <p>좌석을 비우는 일은 배타 잠금이 있어야 한다. 공유 잠금을 쥔 동안에는 여기서 본 "빈 좌석이 없다"가 커밋할 때까지 맞다.
      */
     public Optional<Waiting> joinIfFull(Show show, String userId, String requestId, Instant now) {
-        Optional<Waiting> standing = store.findStanding(show.id(), userId, requestId);
-        if (standing.isPresent()) {
-            return standing.filter(waiting -> waiting.requestId().equals(requestId)
-                    || store.findOpenOffer(waiting.id()).filter(offer -> isOverdue(offer, now)).isEmpty());
+        Optional<Waiting> answered = store.findByRequest(show.id(), userId, requestId);
+        if (answered.isPresent()) {
+            return answered;
+        }
+        Optional<Waiting> live = store.findLive(show.id(), userId);
+        if (live.isPresent()) {
+            if (store.findOpenOffer(live.get().id()).filter(offer -> isOverdue(offer, now)).isPresent()) {
+                return Optional.empty();
+            }
+            store.rememberRequest(requestId, live.get());
+            return live;
         }
         requireOpen(show, now);
         if (store.hasEmptySeat(show.id())) {
@@ -65,19 +72,21 @@ public final class RelayEngine {
     /**
      * 줄에 세운다. 받을 수 있는 빈 좌석이 있으면 바로 제안한다. 이미 서 있으면 그 자리를 그대로 돌려준다.
      *
-     * <p>같은 요청이 다시 오면 그 요청이 만든 대기를 돌려준다. 이미 끝난 대기여도 새로 세우지 않는다. 멈췄던 서버가 한참 뒤에 깨어나 쥐고
+     * <p>같은 요청이 다시 오면 전에 알려 준 대기를 돌려준다. 이미 끝난 대기여도 새로 세우지 않는다. 멈췄던 서버가 한참 뒤에 깨어나 쥐고
      * 있던 요청을 마저 처리할 때, 그사이 줄에서 나간 사람을 다시 세우면 안 된다.
      */
     public Waiting join(Show show, String userId, String requestId, Instant now) {
-        Optional<Waiting> standing = store.findStanding(show.id(), userId, requestId);
-        if (standing.isPresent() && standing.get().requestId().equals(requestId)) {
-            return standing.get();
+        Optional<Waiting> answered = store.findByRequest(show.id(), userId, requestId);
+        if (answered.isPresent()) {
+            return answered.get();
         }
-        Optional<Assignment> overdue = standing.flatMap(waiting -> store.findOpenOffer(waiting.id()))
+        Optional<Waiting> live = store.findLive(show.id(), userId);
+        Optional<Assignment> overdue = live.flatMap(waiting -> store.findOpenOffer(waiting.id()))
                 .map(offer -> forgiveOutage(show, offer, now))
                 .filter(offer -> isOverdue(offer, now));
-        if (standing.isPresent() && overdue.isEmpty()) {
-            return standing.get();
+        if (live.isPresent() && overdue.isEmpty()) {
+            store.rememberRequest(requestId, live.get());
+            return live.get();
         }
         requireOpen(show, now);
         // 답하지 않고 시간을 넘긴 대기는 스위퍼가 아직 지나가지 않았어도 끝난 것이다. 맨 뒤에 새로 선다.

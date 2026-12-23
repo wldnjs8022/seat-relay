@@ -80,13 +80,12 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     @Override
-    public Optional<Waiting> findStanding(long showId, String userId, String requestId) {
+    public Optional<Waiting> findByRequest(long showId, String userId, String requestId) {
         return jdbc.sql("""
-                        SELECT * FROM waitings
-                        WHERE show_id = :showId AND user_id = :userId
-                          AND (request_id = :requestId OR status IN ('WAITING', 'OFFERED'))
-                        ORDER BY request_id = :requestId DESC
-                        LIMIT 1
+                        SELECT w.*
+                        FROM join_requests r
+                        JOIN waitings w ON w.show_id = r.show_id AND w.id = r.waiting_id
+                        WHERE r.show_id = :showId AND r.user_id = :userId AND r.request_id = :requestId
                         """)
                 .param("showId", showId)
                 .param("userId", userId)
@@ -96,21 +95,50 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     @Override
+    public Optional<Waiting> findLive(long showId, String userId) {
+        return jdbc.sql("""
+                        SELECT * FROM waitings
+                        WHERE show_id = :showId AND user_id = :userId AND status IN ('WAITING', 'OFFERED')
+                        """)
+                .param("showId", showId)
+                .param("userId", userId)
+                .query(JdbcRelayStore::waiting)
+                .optional();
+    }
+
+    @Override
     public Waiting joinLine(long showId, String userId, String requestId, Instant now) {
         // 같은 사람의 등록 둘이 겹치면(버튼 두 번 누르기) 뒤의 것은 앞의 것이 커밋하기를 기다렸다가 아무것도 넣지 않는다.
-        Optional<Waiting> joined = jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, request_id, status, joined_at)
-                        VALUES (:showId, :userId, :requestId, 'WAITING', :now)
+        Waiting joined = jdbc.sql("""
+                        INSERT INTO waitings (show_id, user_id, status, joined_at)
+                        VALUES (:showId, :userId, 'WAITING', :now)
                         ON CONFLICT DO NOTHING
                         RETURNING *
                         """)
                 .param("showId", showId)
                 .param("userId", userId)
-                .param("requestId", requestId)
                 .param("now", utc(now))
                 .query(JdbcRelayStore::waiting)
-                .optional();
-        return joined.or(() -> findStanding(showId, userId, requestId)).orElseThrow();
+                .optional()
+                .or(() -> findLive(showId, userId))
+                .orElseThrow();
+        rememberRequest(requestId, joined);
+        return joined;
+    }
+
+    @Override
+    public void rememberRequest(String requestId, Waiting waiting) {
+        // 같은 요청 둘이 겹쳤으면 앞의 것이 벌써 같은 답을 적었다.
+        jdbc.sql("""
+                        INSERT INTO join_requests (show_id, user_id, request_id, waiting_id)
+                        VALUES (:showId, :userId, :requestId, :waitingId)
+                        ON CONFLICT DO NOTHING
+                        """)
+                .param("showId", waiting.showId())
+                .param("userId", waiting.userId())
+                .param("requestId", requestId)
+                .param("waitingId", waiting.id())
+                .update();
     }
 
     /**
@@ -222,7 +250,7 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     static Waiting waiting(ResultSet rs, int row) throws SQLException {
-        return new Waiting(rs.getLong("id"), rs.getLong("show_id"), rs.getString("user_id"), rs.getString("request_id"),
+        return new Waiting(rs.getLong("id"), rs.getLong("show_id"), rs.getString("user_id"),
                 WaitingStatus.valueOf(rs.getString("status")), rs.getInt("offers"), instant(rs, "joined_at"),
                 instant(rs, "ended_at"));
     }

@@ -97,8 +97,8 @@ final class WithoutShowLock implements Contender {
     public void join(long showId, String userId) {
         changeThenOffer(() -> {
             jdbc.sql("""
-                            INSERT INTO waitings (show_id, user_id, request_id, status, joined_at)
-                            VALUES (:showId, :userId, '1', 'WAITING', clock_timestamp())
+                            INSERT INTO waitings (show_id, user_id, status, joined_at)
+                            VALUES (:showId, :userId, 'WAITING', clock_timestamp())
                             """)
                     .param("showId", showId).param("userId", userId).update();
             return showId;

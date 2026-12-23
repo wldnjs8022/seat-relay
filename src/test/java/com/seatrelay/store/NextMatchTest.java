@@ -36,8 +36,8 @@ class NextMatchTest {
             jdbc.sql("SET LOCAL transaction_timeout = 0").update();
             long showId = shows.createSoldOut("long line", Instant.now().plus(Duration.ofDays(1)), 1, 3);
             jdbc.sql("""
-                            INSERT INTO waitings (show_id, user_id, request_id, status, joined_at)
-                            SELECT :showId, 'user-' || n, '1', 'WAITING', clock_timestamp()
+                            INSERT INTO waitings (show_id, user_id, status, joined_at)
+                            SELECT :showId, 'user-' || n, 'WAITING', clock_timestamp()
                             FROM generate_series(1, 20000) n
                             """).param("showId", showId).update();
             jdbc.sql("ANALYZE waitings").update();

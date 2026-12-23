@@ -268,8 +268,8 @@ class RaceLab {
 
         private static long line(JdbcClient jdbc, long showId, String userId, String status) {
             return jdbc.sql("""
-                            INSERT INTO waitings (show_id, user_id, request_id, status, joined_at)
-                            VALUES (:showId, :userId, '1', :status, clock_timestamp()) RETURNING id
+                            INSERT INTO waitings (show_id, user_id, status, joined_at)
+                            VALUES (:showId, :userId, :status, clock_timestamp()) RETURNING id
                             """)
                     .param("showId", showId).param("userId", userId).param("status", status).query(Long.class).single();
         }

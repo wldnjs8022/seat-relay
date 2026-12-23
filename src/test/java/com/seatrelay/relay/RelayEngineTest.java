@@ -204,6 +204,19 @@ class RelayEngineTest {
     }
 
     @Test
+    void aJoinThatWasOnlyToldThePlaceAlreadyHeldIsRememberedToo() {
+        // 전화로 줄을 선 kim이 노트북과 태블릿으로도 줄을 섰고, 전화로 선 자리를 알려 주었다. 그 요청들이 kim이 나간 뒤에 다시 온다.
+        Waiting kim = engine.joinIfFull(show, "kim", "phone", now).orElseThrow();
+        assertThat(engine.joinIfFull(show, "kim", "laptop", now)).contains(kim);
+        assertThat(engine.join(show, "kim", "tablet", now)).isEqualTo(kim);
+        Waiting left = engine.leave(show, kim.id(), "kim", now);
+
+        assertThat(engine.joinIfFull(show, "kim", "laptop", now)).contains(left);
+        assertThat(engine.join(show, "kim", "tablet", now)).isEqualTo(left);
+        assertThat(store.snapshot().waitings()).containsExactly(left);
+    }
+
+    @Test
     void aJoinThatArrivesAgainLongAfterItIsOverDoesNotPutThePersonBackInLine() {
         // 첫 요청을 받은 서버가 멈췄고, 프록시가 다른 서버로 다시 보냈다. kim은 줄을 섰다가 나갔다. 이제 멈췄던 서버가 깨어난다.
         Waiting kim = engine.joinIfFull(show, "kim", "kim-1", now).orElseThrow();
@@ -328,8 +341,8 @@ class RelayEngineTest {
         Waiting kim = join("kim");
         now = show.offersCloseAt().minusSeconds(30);
 
-        assertThat(engine.joinIfFull(show, "kim", kim.requestId(), now)).contains(kim);
-        assertThat(engine.join(show, "kim", "again", now)).isEqualTo(kim);
+        assertThat(engine.joinIfFull(show, "kim", "again", now)).contains(kim);
+        assertThat(engine.join(show, "kim", "once more", now)).isEqualTo(kim);
     }
 
     @Test

@@ -24,11 +24,17 @@ public interface RelayStore {
 
     boolean hasEmptySeat(long showId);
 
-    /** 이 사람이 같은 요청으로 이미 선 대기. 끝난 것이어도 그것이다. 없으면 이 사람의 살아 있는 대기. */
-    Optional<Waiting> findStanding(long showId, String userId, String requestId);
+    /** 이 사람이 같은 번호로 보낸 등록 요청에 알려 준 대기. 이미 끝난 것이어도 그것이다. */
+    Optional<Waiting> findByRequest(long showId, String userId, String requestId);
 
-    /** 줄에 세운다. 그사이 {@link #findStanding}이 찾을 대기가 생겼으면 새로 만들지 않고 그것을 돌려준다. */
+    /** 이 사람의 살아 있는 대기. */
+    Optional<Waiting> findLive(long showId, String userId);
+
+    /** 줄에 세우고 그 요청을 적어 둔다. 그사이 이 사람의 살아 있는 대기가 생겼으면 새로 만들지 않고 그것을 돌려준다. */
     Waiting joinLine(long showId, String userId, String requestId, Instant now);
+
+    /** 이 요청에 이 대기를 알려 준다고 적어 둔다. */
+    void rememberRequest(String requestId, Waiting waiting);
 
     /**
      * 빈 좌석과 그 좌석을 받을 수 있는 사람의 짝 가운데 순번이 가장 앞선 것. 전에 그 좌석을 제안받은 적이 있는 사람은 그 좌석을

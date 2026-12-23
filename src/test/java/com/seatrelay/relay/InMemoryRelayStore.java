@@ -26,6 +26,8 @@ public class InMemoryRelayStore implements RelayStore {
     private final Map<Long, Waiting> waitings = new TreeMap<>();
     private final Map<Long, Assignment> assignments = new TreeMap<>();
 
+    /** 사람과 요청 번호로 찾는, 그 요청에 알려 준 대기. */
+    private final Map<List<String>, Long> requests = new HashMap<>();
     private final TreeSet<Long> line = new TreeSet<>();
     private final Map<Long, Set<Long>> seatsOfferedTo = new HashMap<>();
     private final TreeSet<Seat> emptySeats =
@@ -85,22 +87,28 @@ public class InMemoryRelayStore implements RelayStore {
     }
 
     @Override
-    public Optional<Waiting> findStanding(long showId, String userId, String requestId) {
-        List<Waiting> mine = waitings.values().stream().filter(waiting -> waiting.userId().equals(userId)).toList();
-        return mine.stream().filter(waiting -> waiting.requestId().equals(requestId)).findFirst()
-                .or(() -> mine.stream().filter(waiting -> waiting.status().isLive()).findFirst());
+    public Optional<Waiting> findByRequest(long showId, String userId, String requestId) {
+        return Optional.ofNullable(requests.get(List.of(userId, requestId))).map(waitings::get);
+    }
+
+    @Override
+    public Optional<Waiting> findLive(long showId, String userId) {
+        return waitings.values().stream()
+                .filter(waiting -> waiting.userId().equals(userId) && waiting.status().isLive()).findFirst();
     }
 
     @Override
     public Waiting joinLine(long showId, String userId, String requestId, Instant now) {
-        Optional<Waiting> standing = findStanding(showId, userId, requestId);
-        if (standing.isPresent()) {
-            return standing.get();
-        }
-        Waiting joined = new Waiting(waitings.size() + 1, showId, userId, requestId, WaitingStatus.WAITING, 0, now, null);
+        Waiting joined = new Waiting(waitings.size() + 1, showId, userId, WaitingStatus.WAITING, 0, now, null);
         waitings.put(joined.id(), joined);
         line.add(joined.id());
+        rememberRequest(requestId, joined);
         return joined;
+    }
+
+    @Override
+    public void rememberRequest(String requestId, Waiting waiting) {
+        requests.put(List.of(waiting.userId(), requestId), waiting.id());
     }
 
     @Override
@@ -130,8 +138,8 @@ public class InMemoryRelayStore implements RelayStore {
         emptySeats.remove(seat);
         seats.put(seat.id(), new Seat(seat.id(), null));
         line.remove(waiting.id());
-        waitings.put(waiting.id(), new Waiting(waiting.id(), waiting.showId(), waiting.userId(), waiting.requestId(),
-                WaitingStatus.OFFERED, waiting.offers() + 1, waiting.joinedAt(), null));
+        waitings.put(waiting.id(), new Waiting(waiting.id(), waiting.showId(), waiting.userId(), WaitingStatus.OFFERED,
+                waiting.offers() + 1, waiting.joinedAt(), null));
     }
 
     @Override
@@ -184,7 +192,7 @@ public class InMemoryRelayStore implements RelayStore {
     }
 
     private void put(Waiting waiting, WaitingStatus status, Instant endedAt) {
-        waitings.put(waiting.id(), new Waiting(waiting.id(), waiting.showId(), waiting.userId(), waiting.requestId(),
-                status, waiting.offers(), waiting.joinedAt(), endedAt));
+        waitings.put(waiting.id(), new Waiting(waiting.id(), waiting.showId(), waiting.userId(), status,
+                waiting.offers(), waiting.joinedAt(), endedAt));
     }
 }

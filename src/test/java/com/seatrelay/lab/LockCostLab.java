@@ -117,8 +117,8 @@ class LockCostLab {
         db.jdbc.sql("INSERT INTO seats (show_id, label) SELECT :id, 'S' || n FROM generate_series(1, :offers) n ORDER BY n")
                 .param("id", showId).param("offers", offers).update();
         db.jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, request_id, status, joined_at)
-                        SELECT :id, 'person-' || n, '1', CASE WHEN n <= :offers THEN 'OFFERED' ELSE 'WAITING' END, now()
+                        INSERT INTO waitings (show_id, user_id, status, joined_at)
+                        SELECT :id, 'person-' || n, CASE WHEN n <= :offers THEN 'OFFERED' ELSE 'WAITING' END, now()
                         FROM generate_series(1, 2 * :offers) n ORDER BY n
                         """).param("id", showId).param("offers", offers).update();
         db.jdbc.sql("""

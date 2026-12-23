@@ -129,7 +129,8 @@ class TwoStoresTest {
             case 0, 1, 2 -> side -> {
                 Waiting joined = side.engine.joinIfFull(side.show(), user, requestId, now)
                         .orElseGet(() -> side.engine.join(side.show(), user, requestId, now));
-                return joined.status();
+                long before = side.last.waitings().stream().filter(waiting -> waiting.id() < joined.id()).count();
+                return before + 1 + "번째 대기 " + joined.status();
             };
             case 3 -> side -> {
                 List<Waiting> all = side.last.waitings();
@@ -159,7 +160,7 @@ class TwoStoresTest {
         List<Long> waitings = snapshot.waitings().stream().map(Waiting::id).toList();
         return List.of(
                 snapshot.seats().stream().map(seat -> "" + seat.emptySince()).toList(),
-                snapshot.waitings().stream().map(w -> w.userId() + " " + w.requestId() + " " + w.status() + " "
+                snapshot.waitings().stream().map(w -> w.userId() + " " + w.status() + " " + w.offers() + " "
                         + w.joinedAt() + " " + w.endedAt()).toList(),
                 snapshot.assignments().stream().map(a -> seats.indexOf(a.seatId()) + " " + a.status() + " "
                         + (a.waitingId() == null
