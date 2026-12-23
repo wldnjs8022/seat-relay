@@ -166,7 +166,10 @@ class OfferWindowLab {
         }
         System.out.println(csv);
         Files.writeString(Path.of("docs/results/window.csv"), csv);
-        assertThat(rows).allSatisfy(row -> assertThat(row.tally().released()).isEqualTo(SHOWS * CANCELLED_SEATS));
+        assertThat(rows).allSatisfy(row -> {
+            assertThat(row.tally().released()).isEqualTo(SHOWS * CANCELLED_SEATS);
+            assertThat(row.tally().willing()).isPositive();
+        });
     }
 
     /**
@@ -295,7 +298,9 @@ class OfferWindowLab {
         // 이 시뮬레이션에서 스스로 나가는 사람은 없다. 나갔다면 마지막 제안을 거절한 것이다.
         int declinedOut = (int) waitings.stream()
                 .filter(waiting -> waiting.status() == WaitingStatus.LEFT && person(waiting.userId()) > stallers).count();
-        return new Tally(CANCELLED_SEATS, willing[0], missed.size(), lapsed, declinedOut, resaleMinutes);
+        int released = (int) assignments.stream()
+                .filter(assignment -> assignment.waitingId() == null && assignment.status() == AssignmentStatus.CANCELLED).count();
+        return new Tally(released, willing[0], missed.size(), lapsed, declinedOut, resaleMinutes);
     }
 
     private static int person(String userId) {

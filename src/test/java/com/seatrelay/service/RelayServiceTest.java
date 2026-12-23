@@ -242,6 +242,22 @@ class RelayServiceTest {
     }
 
     @Test
+    void soIsAServerThatKeepsStallingForLessThanThatEachTime() throws Exception {
+        try (Connection stalling = dataSource.getConnection(); Statement statement = stalling.createStatement()) {
+            stalling.setAutoCommit(false);
+            statement.execute("SELECT pg_advisory_xact_lock(" + showId + ")");
+
+            assertThatThrownBy(() -> {
+                for (int second = 0; second < 10; second++) {
+                    Thread.sleep(1_000);
+                    statement.execute("SELECT 1");
+                }
+            }).isInstanceOf(SQLException.class);
+        }
+        assertThat(join(showId, "kim").status()).isEqualTo(WaitingStatus.WAITING);
+    }
+
+    @Test
     void waitingTooLongForTheLockIsAPessimisticLockingFailure() {
         inOneTransaction(() -> {
             lock.exclusive(showId);
