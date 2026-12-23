@@ -1,7 +1,5 @@
 package com.seatrelay.store;
 
-import org.springframework.dao.CannotAcquireLockException;
-import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -17,8 +15,6 @@ import org.springframework.util.Assert;
  */
 @Component
 public class ShowLock {
-
-    private static final String LOCK_NOT_AVAILABLE = "55P03";
 
     private final JdbcClient jdbc;
 
@@ -43,15 +39,6 @@ public class ShowLock {
     private void lock(String sql, long showId) {
         // 트랜잭션 밖이면 문장이 끝나자마자 풀려서 아무것도 지키지 못한다.
         Assert.state(TransactionSynchronizationManager.isActualTransactionActive(), "a show lock needs a transaction");
-        try {
-            jdbc.sql(sql).param("showId", showId).query((rs, row) -> 1).single();
-        } catch (UncategorizedSQLException e) {
-            // 스프링의 기본 번역기는 PostgreSQL의 코드표를 보지 않아서 lock_timeout을 잠금 실패로 옮겨 주지 않는다. 그대로 두면 503이
-            // 아니라 500으로 답하게 된다.
-            if (LOCK_NOT_AVAILABLE.equals(e.getSQLException().getSQLState())) {
-                throw new CannotAcquireLockException("Gave up waiting for the lock of show " + showId, e);
-            }
-            throw e;
-        }
+        jdbc.sql(sql).param("showId", showId).query((rs, row) -> 1).single();
     }
 }

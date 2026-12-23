@@ -15,6 +15,8 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.function.BiFunction;
 import java.util.function.LongConsumer;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -31,6 +33,8 @@ public class RelayService {
 
     /** 문 앞에서 이만큼 기다려도 차례가 오지 않으면 503으로 답한다. */
     private static final Duration PATIENCE = Duration.ofSeconds(3);
+    /** PostgreSQL이 lock_timeout이 지났다고 알리는 코드. */
+    private static final String LOCK_NOT_AVAILABLE = "55P03";
 
     private final ShowGate gate = new ShowGate(PATIENCE);
     private final RelayEngine engine;
@@ -88,12 +92,21 @@ public class RelayService {
     }
 
     private <T> T locked(long showId, LongConsumer lockMode, BiFunction<Show, Instant, T> work) {
-        return transaction.execute(status -> {
-            lockMode.accept(showId);
-            ShowAt at = shows.findWithDbTime(showId)
-                    .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "공연을 찾을 수 없습니다."));
-            return work.apply(at.show(), at.now());
-        });
+        try {
+            return transaction.execute(status -> {
+                lockMode.accept(showId);
+                ShowAt at = shows.findWithDbTime(showId)
+                        .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "공연을 찾을 수 없습니다."));
+                return work.apply(at.show(), at.now());
+            });
+        } catch (UncategorizedSQLException e) {
+            // 공연 잠금을 기다리다, 또는 같은 사람의 등록 둘이 겹쳐 앞의 것이 끝나기를 기다리다 시간이 다 됐다. 스프링의 기본 번역기는
+            // PostgreSQL의 코드표를 보지 않아서 이것을 잠금 실패로 옮겨 주지 않는다. 그대로 두면 503이 아니라 500으로 답하게 된다.
+            if (LOCK_NOT_AVAILABLE.equals(e.getSQLException().getSQLState())) {
+                throw new CannotAcquireLockException("Gave up waiting for a lock in show " + showId, e);
+            }
+            throw e;
+        }
     }
 
     private long showOfWaiting(long waitingId) {

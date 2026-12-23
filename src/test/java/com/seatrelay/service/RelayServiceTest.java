@@ -57,6 +57,8 @@ class RelayServiceTest {
     @Autowired
     PlatformTransactionManager transactionManager;
     @Autowired
+    RelayProperties properties;
+    @Autowired
     DataSource dataSource;
 
     long showId;
@@ -202,6 +204,23 @@ class RelayServiceTest {
         new TransactionTemplate(transactionManager).executeWithoutResult(holder -> {
             lock.exclusive(showId);
             assertThatThrownBy(() -> CompletableFuture.supplyAsync(() -> relay.expireOverdue(showId, 1)).get())
+                    .cause().isInstanceOf(PessimisticLockingFailureException.class);
+        });
+    }
+
+    @Test
+    void soIsWaitingTooLongForOnesOwnEarlierJoin() {
+        RelayService impatient = new RelayService(store, shows, new ShowLock(jdbc) {
+            @Override
+            public void shared(long showId) {
+                jdbc.sql("SET LOCAL lock_timeout = '300ms'").update();
+                super.shared(showId);
+            }
+        }, properties, transactionManager);
+        new TransactionTemplate(transactionManager).executeWithoutResult(firstPress -> {
+            lock.shared(showId);
+            store.joinLine(showId, "kim", "kim-1", Instant.now());
+            assertThatThrownBy(() -> CompletableFuture.supplyAsync(() -> impatient.join(showId, "kim", "kim-2")).get())
                     .cause().isInstanceOf(PessimisticLockingFailureException.class);
         });
     }
