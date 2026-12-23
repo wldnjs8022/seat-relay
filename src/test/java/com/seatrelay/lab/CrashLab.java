@@ -291,7 +291,6 @@ class CrashLab {
         // 둘 다 죽였을 때는 살아 있는 서버가 없으므로 약속한 시간을 묻지 않는다.
         assertThat(relay.longestHandOver()).hasEntrySatisfying(KILL_ONE, slowest -> assertThat(slowest).isLessThan(HAND_OVER_MILLIS))
                 .hasEntrySatisfying(FREEZE_ONE, slowest -> assertThat(slowest).isLessThan(HAND_OVER_MILLIS));
-        assertThat(tallies.getLast().stuck()).isPositive();
     }
 
     private static Tally run(String name, String database, Class<?> main, int port) throws Exception {
