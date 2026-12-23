@@ -19,6 +19,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 줄 서기와 제안에 답하기. 응답을 받지 못했으면 그대로 다시 보내도 된다.
  *
+ * <p>답하기, 취소, 나가기는 번호로 가리킨 것 하나를 끝내는 일이라 두 번 해도 한 번 한 것과 같다. 줄 서기는 새 대기를 만들므로 요청마다
+ * 부르는 쪽이 지은 {@value #KEY}가 있어야 한다. 다시 보낼 때는 같은 값을 쓴다.
+ *
  * <p>누구인지는 {@value #USER} 헤더를 그대로 믿는다. 로그인은 앞단이 끝냈다고 본다. 인터넷에 그대로 내놓으면 안 된다.
  */
 @RestController
@@ -26,6 +29,7 @@ import org.springframework.web.bind.annotation.RestController;
 class RelayController {
 
     private static final String USER = "X-User-Id";
+    private static final String KEY = "Idempotency-Key";
 
     private final RelayService relay;
     private final BoardReader boards;
@@ -36,8 +40,9 @@ class RelayController {
     }
 
     @PostMapping("/shows/{showId}/waitings")
-    Place join(@PathVariable long showId, @RequestHeader(USER) @NotBlank @Size(max = 40) String userId) {
-        return place(relay.join(showId, userId).id(), userId);
+    Place join(@PathVariable long showId, @RequestHeader(USER) @NotBlank @Size(max = 40) String userId,
+            @RequestHeader(KEY) @NotBlank @Size(max = 64) String requestId) {
+        return place(relay.join(showId, userId, requestId).id(), userId);
     }
 
     @GetMapping("/waitings/{waitingId}")

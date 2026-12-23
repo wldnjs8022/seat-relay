@@ -1,6 +1,7 @@
 package com.seatrelay.relay;
 
 import com.seatrelay.relay.RelayException.Code;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -15,9 +16,15 @@ import java.util.Optional;
  * 좌석"이 없다. 서버가 죽었다 살아나도 따로 복구할 것이 없는 까닭이다.
  *
  * <p>마감이 지난 제안은 {@link #expireOverdue}가 아직 지나가지 않았어도 만료된 것으로 다룬다. 결과가 스위퍼가 언제 도는지에
- * 따라 달라지면 안 된다.
+ * 따라 달라지면 안 된다. 다만 {@link #OUTAGE}가 더 지나서야 발견한 제안에는 시간을 새로 준다.
  */
 public final class RelayEngine {
+
+    /**
+     * 서버가 하나라도 살아 있으면 마감이 지난 제안은 3초 안에 끝난다(약속 P6). 이만큼 지나도록 아무도 끝내지 않았다면 서버가 모두 멈춰
+     * 있었던 것이다. 답할 수 없었던 사람을 답하지 않은 사람으로 치지 않는다.
+     */
+    static final Duration OUTAGE = Duration.ofSeconds(10);
 
     private final RelayStore store;
     private final OfferWindow window;
@@ -33,25 +40,40 @@ public final class RelayEngine {
      *
      * <p>좌석을 비우는 일은 배타 잠금이 있어야 한다. 공유 잠금을 쥔 동안에는 여기서 본 "빈 좌석이 없다"가 커밋할 때까지 맞다.
      */
-    public Optional<Waiting> joinIfFull(Show show, String userId, Instant now) {
+    public Optional<Waiting> joinIfFull(Show show, String userId, String requestId, Instant now) {
+        Optional<Waiting> standing = store.findStanding(show.id(), userId, requestId);
+        if (standing.isPresent()) {
+            return standing.filter(waiting -> waiting.requestId().equals(requestId)
+                    || store.findOpenOffer(waiting.id()).filter(offer -> isOverdue(offer, now)).isEmpty());
+        }
         requireOpen(show, now);
         if (store.hasEmptySeat(show.id())) {
             return Optional.empty();
         }
-        Waiting waiting = store.joinLine(show.id(), userId, now);
-        return overdueOffer(waiting, now).isPresent() ? Optional.empty() : Optional.of(waiting);
+        return Optional.of(store.joinLine(show.id(), userId, requestId, now));
     }
 
-    /** 줄에 세운다. 받을 수 있는 빈 좌석이 있으면 바로 제안한다. 이미 서 있으면 그 자리를 그대로 돌려준다. */
-    public Waiting join(Show show, String userId, Instant now) {
-        requireOpen(show, now);
-        Waiting waiting = store.joinLine(show.id(), userId, now);
-        Optional<Assignment> overdue = overdueOffer(waiting, now);
-        if (overdue.isPresent()) {
-            // 답하지 않고 시간을 넘긴 대기는 스위퍼가 아직 지나가지 않았어도 끝난 것이다. 맨 뒤에 새로 선다.
-            expire(overdue.get(), now);
-            waiting = store.joinLine(show.id(), userId, now);
+    /**
+     * 줄에 세운다. 받을 수 있는 빈 좌석이 있으면 바로 제안한다. 이미 서 있으면 그 자리를 그대로 돌려준다.
+     *
+     * <p>같은 요청이 다시 오면 그 요청이 만든 대기를 돌려준다. 이미 끝난 대기여도 새로 세우지 않는다. 멈췄던 서버가 한참 뒤에 깨어나 쥐고
+     * 있던 요청을 마저 처리할 때, 그사이 줄에서 나간 사람을 다시 세우면 안 된다.
+     */
+    public Waiting join(Show show, String userId, String requestId, Instant now) {
+        Optional<Waiting> standing = store.findStanding(show.id(), userId, requestId);
+        if (standing.isPresent() && standing.get().requestId().equals(requestId)) {
+            return standing.get();
         }
+        Optional<Assignment> overdue = standing.flatMap(waiting -> store.findOpenOffer(waiting.id()))
+                .map(offer -> forgiveOutage(show, offer, now))
+                .filter(offer -> isOverdue(offer, now));
+        if (standing.isPresent() && overdue.isEmpty()) {
+            return standing.get();
+        }
+        requireOpen(show, now);
+        // 답하지 않고 시간을 넘긴 대기는 스위퍼가 아직 지나가지 않았어도 끝난 것이다. 맨 뒤에 새로 선다.
+        overdue.ifPresent(offer -> expire(offer, now));
+        Waiting waiting = store.joinLine(show.id(), userId, requestId, now);
         offerEmptySeats(show, now);
         return waiting(show, waiting.id(), userId);
     }
@@ -62,7 +84,7 @@ public final class RelayEngine {
         switch (waiting.status()) {
             case WAITING -> store.leaveLine(waitingId, WaitingStatus.LEFT, now);
             case OFFERED -> {
-                Assignment offer = store.findOpenOffer(waitingId).orElseThrow();
+                Assignment offer = forgiveOutage(show, store.findOpenOffer(waitingId).orElseThrow(), now);
                 if (isOverdue(offer, now)) {
                     expire(offer, now);
                 } else {
@@ -82,10 +104,7 @@ public final class RelayEngine {
     public Assignment accept(Show show, long assignmentId, String userId, Instant now) {
         Assignment offer = assignment(show, assignmentId, userId);
         switch (offer.status()) {
-            case OFFERED -> {
-                requireInTime(offer, now);
-                store.confirm(offer, now);
-            }
+            case OFFERED -> store.confirm(requireInTime(show, offer, now), now);
             case CONFIRMED -> {
                 return offer;
             }
@@ -100,8 +119,7 @@ public final class RelayEngine {
         Assignment offer = assignment(show, assignmentId, userId);
         switch (offer.status()) {
             case OFFERED -> {
-                requireInTime(offer, now);
-                store.release(offer, AssignmentStatus.DECLINED, now);
+                store.release(requireInTime(show, offer, now), AssignmentStatus.DECLINED, now);
                 store.returnToLine(offer.waitingId());
                 offerEmptySeats(show, now);
             }
@@ -131,11 +149,13 @@ public final class RelayEngine {
         return assignment(show, assignmentId, userId);
     }
 
-    /** 마감이 지난 제안을 {@code limit}개까지 만료하고 그 좌석을 다음 사람에게 넘긴다. 만료한 수를 돌려준다. */
+    /** 마감이 지난 제안을 {@code limit}개까지 만료하고 그 좌석을 다음 사람에게 넘긴다. 처리한 수를 돌려준다. */
     public int expireOverdue(Show show, Instant now, int limit) {
         List<Assignment> overdue = store.findOverdueOffers(show.id(), now, limit);
         for (Assignment offer : overdue) {
-            expire(offer, now);
+            if (isOverdue(forgiveOutage(show, offer, now), now)) {
+                expire(offer, now);
+            }
         }
         if (!overdue.isEmpty()) {
             offerEmptySeats(show, now);
@@ -167,17 +187,21 @@ public final class RelayEngine {
         }
     }
 
-    private static void requireInTime(Assignment offer, Instant now) {
-        if (isOverdue(offer, now)) {
+    /** 아직 답할 수 있는 제안이면 돌려주고, 마감이 지났으면 거절한다. */
+    private Assignment requireInTime(Show show, Assignment offer, Instant now) {
+        Assignment open = forgiveOutage(show, offer, now);
+        if (isOverdue(open, now)) {
             throw expired();
         }
+        return open;
     }
 
-    /** 답할 차례였는데 마감을 넘긴 제안. */
-    private Optional<Assignment> overdueOffer(Waiting waiting, Instant now) {
-        return waiting.status() == WaitingStatus.OFFERED
-                ? store.findOpenOffer(waiting.id()).filter(offer -> isOverdue(offer, now))
-                : Optional.empty();
+    /** 서버가 모두 멈춰 있던 동안 마감이 지난 제안이면 지금 제안한 것처럼 시간을 새로 준다. 공연 마감이 가까워 줄 시간이 없으면 그대로 둔다. */
+    private Assignment forgiveOutage(Show show, Assignment offer, Instant now) {
+        if (now.isBefore(offer.expiresAt().plus(OUTAGE))) {
+            return offer;
+        }
+        return window.expiresAt(now, show.offersCloseAt()).map(until -> store.extend(offer, until)).orElse(offer);
     }
 
     private static boolean isOverdue(Assignment offer, Instant now) {

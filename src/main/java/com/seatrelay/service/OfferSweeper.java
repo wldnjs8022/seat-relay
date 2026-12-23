@@ -33,10 +33,10 @@ public class OfferSweeper {
     public void sweep() {
         for (long showId : shows.findIdsWithOverdueOffers()) {
             try {
-                int expired;
+                int handled;
                 do {
-                    expired = relay.expireOverdue(showId, BATCH);
-                } while (expired == BATCH);
+                    handled = relay.expireOverdue(showId, BATCH);
+                } while (handled == BATCH);
             } catch (PessimisticLockingFailureException e) {
                 log.info("Show {} is locked for too long; trying again on the next sweep", showId);
             } catch (RuntimeException e) {

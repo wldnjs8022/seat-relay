@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -67,9 +68,9 @@ class RelayServiceTest {
 
     @Test
     void aCancelledSeatPassesDownTheLineUntilSomeoneTakesIt() {
-        Waiting kim = relay.join(showId, "kim");
-        Waiting lee = relay.join(showId, "lee");
-        Waiting park = relay.join(showId, "park");
+        Waiting kim = join(showId, "kim");
+        Waiting lee = join(showId, "lee");
+        Waiting park = join(showId, "park");
 
         cancelFirstBuyer(0);
         Assignment toKim = store.findOpenOffer(kim.id()).orElseThrow();
@@ -90,7 +91,7 @@ class RelayServiceTest {
         // kim은 번호를 받았지만 아직 커밋하지 않았다. 이때 배정이 끼어들면 아무도 없는 줄 알거나 뒷사람에게 준다.
         CompletableFuture<Assignment> cancelling = new TransactionTemplate(transactionManager).execute(transaction -> {
             lock.shared(showId);
-            store.joinLine(showId, "kim", Instant.now());
+            store.joinLine(showId, "kim", "kim-1", Instant.now());
             CompletableFuture<Assignment> started = CompletableFuture.supplyAsync(() -> cancelFirstBuyer(0));
             awaitSomeoneWaitingForTheLock();
             return started;
@@ -109,9 +110,9 @@ class RelayServiceTest {
     void joinsDoNotWaitForEachOther() {
         new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
             lock.shared(showId);
-            Waiting kim = store.joinLine(showId, "kim", Instant.now());
+            Waiting kim = store.joinLine(showId, "kim", "kim-1", Instant.now());
 
-            Waiting lee = CompletableFuture.supplyAsync(() -> relay.join(showId, "lee"))
+            Waiting lee = CompletableFuture.supplyAsync(() -> join(showId, "lee"))
                     .orTimeout(PATIENCE.toSeconds(), TimeUnit.SECONDS).join();
 
             assertThat(lee.id()).isGreaterThan(kim.id());
@@ -123,9 +124,9 @@ class RelayServiceTest {
     void pressingJoinTwiceAtOnceGivesOnePlace() {
         CompletableFuture<Waiting> second = new TransactionTemplate(transactionManager).execute(transaction -> {
             lock.shared(showId);
-            store.joinLine(showId, "kim", Instant.now());
+            store.joinLine(showId, "kim", "kim-1", Instant.now());
             // 두 번째 요청은 첫 번째가 커밋할 때까지 유니크 인덱스에서 기다린다.
-            CompletableFuture<Waiting> started = CompletableFuture.supplyAsync(() -> relay.join(showId, "kim"));
+            CompletableFuture<Waiting> started = CompletableFuture.supplyAsync(() -> join(showId, "kim"));
             await().atMost(PATIENCE).until(() -> jdbc.sql("""
                             SELECT count(*) FROM pg_stat_activity
                             WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO waitings%'
@@ -148,11 +149,11 @@ class RelayServiceTest {
                 // 연결 풀(20개)보다 많은 사람이 막힌 공연에 몰린다.
                 for (int i = 0; i < 60; i++) {
                     String userId = "person-" + i;
-                    stuck.add(requests.submit(() -> relay.join(showId, userId)));
+                    stuck.add(requests.submit(() -> join(showId, userId)));
                 }
                 awaitSomeoneWaitingForTheLock();
 
-                CompletableFuture.supplyAsync(() -> relay.join(otherShow, "kim"), requests)
+                CompletableFuture.supplyAsync(() -> join(otherShow, "kim"), requests)
                         .orTimeout(1, TimeUnit.SECONDS).join();
             });
             assertThat(stuck).allSatisfy(join -> assertThat(join.get().status()).isEqualTo(WaitingStatus.WAITING));
@@ -162,8 +163,8 @@ class RelayServiceTest {
     @Test
     void theSweeperDoesNotWaitForAStuckShow() {
         long otherShow = shows.createSoldOut("다른 공연", Instant.now().plus(Duration.ofHours(1)), 1, 3);
-        Waiting stuck = relay.join(showId, "kim");
-        Waiting fine = relay.join(otherShow, "lee");
+        Waiting stuck = join(showId, "kim");
+        Waiting fine = join(otherShow, "lee");
         cancelFirstBuyer(0);
         Assignment ticket = JdbcSnapshots.read(jdbc, otherShow).assignments().getFirst();
         relay.cancel(ticket.id(), ticket.userId());
@@ -189,7 +190,7 @@ class RelayServiceTest {
             }
             // 여기서 멈춘다. 커밋도 하지 않고 연결도 끊지 않는다.
 
-            relay.join(showId, "kim");
+            join(showId, "kim");
 
             assertThatThrownBy(frozen::commit).isInstanceOf(SQLException.class);
         }
@@ -208,6 +209,10 @@ class RelayServiceTest {
     @Test
     void aShowLockOutsideATransactionIsRefused() {
         assertThatIllegalStateException().isThrownBy(() -> lock.exclusive(showId));
+    }
+
+    private Waiting join(long showId, String userId) {
+        return relay.join(showId, userId, UUID.randomUUID().toString());
     }
 
     private Assignment cancelFirstBuyer(int seat) {

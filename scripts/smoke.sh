@@ -5,10 +5,11 @@ set -euo pipefail
 
 api=${API:-http://localhost:8090/api}
 
-# call <사람> <메서드> <경로> [JSON]
+# call <사람> <메서드> <경로> [JSON]. 사람마다 줄을 한 번만 서므로 요청 번호는 늘 1이다.
 call() {
   local user=$1 method=$2 path=$3 body=${4:-}
-  curl --fail-with-body -sS -X "$method" -H "X-User-Id: $user" ${body:+-H "Content-Type: application/json" -d "$body"} "$api$path"
+  curl --fail-with-body -sS -X "$method" -H "X-User-Id: $user" -H "Idempotency-Key: 1" \
+    ${body:+-H "Content-Type: application/json" -d "$body"} "$api$path"
 }
 
 expect() {
@@ -23,6 +24,7 @@ expect() {
 show=$(call nobody POST /shows '{"title": "스모크 테스트", "rows": 1, "seatsPerRow": 2, "closesInMinutes": 30}' | jq .id)
 kim=$(call kim POST "/shows/$show/waitings" | jq .waitingId)
 lee=$(call lee POST "/shows/$show/waitings" | jq .waitingId)
+expect "같은 등록을 다시 보냈을 때 kim의 순번" "$kim" "$(call kim POST "/shows/$show/waitings" | jq .waitingId)"
 
 ticket=$(call nobody GET "/shows/$show" | jq '.seats[0].assignmentId')
 call buyer-A1 POST "/assignments/$ticket/cancel" > /dev/null

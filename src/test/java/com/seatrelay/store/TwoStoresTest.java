@@ -17,6 +17,7 @@ import com.seatrelay.relay.Waiting;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 import java.util.function.Function;
 import org.junit.jupiter.api.parallel.Execution;
@@ -71,13 +72,31 @@ class TwoStoresTest {
         Random random = new Random(seed);
         Instant close = START.plus(Duration.ofHours(3));
         Side db = new Side(postgres, read(shows.createSoldOut("seed " + seed, close, 1, SEATS)));
-        InMemoryRelayStore memoryStore = new InMemoryRelayStore(new Show(1, "seed " + seed, close), SEATS, START);
+        int[] extended = {0};
+        InMemoryRelayStore memoryStore = new InMemoryRelayStore(new Show(1, "seed " + seed, close), SEATS, START) {
+            @Override
+            public Assignment extend(Assignment offer, Instant expiresAt) {
+                extended[0]++;
+                return super.extend(offer, expiresAt);
+            }
+        };
         Side memory = new Side(memoryStore, memoryStore.snapshot());
 
         Instant now = START;
         for (int step = 0; step < STEPS; step++) {
-            now = now.plusSeconds(random.nextInt(90)).plusNanos(1_000L * random.nextInt(1_000_000));
-            Function<Side, Object> request = randomRequest(random, memory.last, now);
+            Instant later = now.plusSeconds(random.nextInt(90)).plusNanos(1_000L * random.nextInt(1_000_000));
+            Optional<Instant> passed = memoryStore.nextDeadline().filter(later::isAfter);
+            Function<Side, Object> request;
+            if (passed.isPresent() && random.nextInt(4) > 0) {
+                // 그사이에 마감이 있으면 대개는 스위퍼가 먼저 온다. 가끔은 서버가 모두 멈췄다고 볼 만큼 늦게 온다.
+                now = max(now, passed.get().plusMillis(random.nextInt(13_000)));
+                Instant sweptAt = now;
+                int limit = 1 + random.nextInt(3);
+                request = side -> side.engine.expireOverdue(side.show(), sweptAt, limit);
+            } else {
+                now = later;
+                request = randomRequest(random, memory.last, now);
+            }
             Object expected = memory.answer(request);
             Object actual = db.answer(request);
             assertThat(actual).as("seed %d step %d", seed, step).isEqualTo(expected);
@@ -88,19 +107,26 @@ class TwoStoresTest {
             assertThat(RelayPromises.broken(db.last, WINDOW.min())).as("seed %d step %d", seed, step).isEmpty();
         }
         assertThat(memory.last.assignments()).as("the run was too quiet to prove anything").hasSizeGreaterThan(SEATS + 20);
+        assertThat(extended[0]).as("nothing was found late enough to get its time back").isPositive();
+    }
+
+    private static Instant max(Instant one, Instant other) {
+        return one.isAfter(other) ? one : other;
     }
 
     /** 있는 배정과 대기 가운데 아무것이나 골라 아무 일이나 시킨다. 끝난 것이나 남의 것도 고른다. 번호는 순서로 가리킨다. */
     private static Function<Side, Object> randomRequest(Random random, RelaySnapshot current, Instant now) {
         String user = "user-" + random.nextInt(PEOPLE);
+        // 가끔은 전에 쓴 번호다. 다시 온 요청이라는 뜻이다.
+        String requestId = "request-" + random.nextInt(20);
         int assignment = random.nextInt(current.assignments().size());
         // 최근 것일수록 자주 고른다. 옛것만 고르면 이미 끝난 것에 부딪히기만 한다.
         int recent = Math.max(assignment, random.nextInt(current.assignments().size()));
         boolean stranger = random.nextInt(20) == 0;
         return switch (random.nextInt(10)) {
             case 0, 1, 2 -> side -> {
-                Waiting joined = side.engine.joinIfFull(side.show(), user, now)
-                        .orElseGet(() -> side.engine.join(side.show(), user, now));
+                Waiting joined = side.engine.joinIfFull(side.show(), user, requestId, now)
+                        .orElseGet(() -> side.engine.join(side.show(), user, requestId, now));
                 return joined.status();
             };
             case 3 -> side -> {
@@ -131,8 +157,8 @@ class TwoStoresTest {
         List<Long> waitings = snapshot.waitings().stream().map(Waiting::id).toList();
         return List.of(
                 snapshot.seats().stream().map(seat -> "" + seat.emptySince()).toList(),
-                snapshot.waitings().stream().map(w -> w.userId() + " " + w.status() + " " + w.joinedAt() + " " + w.endedAt())
-                        .toList(),
+                snapshot.waitings().stream().map(w -> w.userId() + " " + w.requestId() + " " + w.status() + " "
+                        + w.joinedAt() + " " + w.endedAt()).toList(),
                 snapshot.assignments().stream().map(a -> seats.indexOf(a.seatId()) + " " + a.status() + " "
                         + (a.waitingId() == null
                                 ? "first buyer"

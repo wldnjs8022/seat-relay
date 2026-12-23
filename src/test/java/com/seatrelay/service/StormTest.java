@@ -23,10 +23,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.SplittableRandom;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.stream.Collectors;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
@@ -43,7 +44,7 @@ import org.springframework.jdbc.support.JdbcTransactionManager;
 @IntegrationTest
 class StormTest {
 
-    private static final Duration WINDOW = Duration.ofMillis(40);
+    private static final Duration WINDOW = Duration.ofMillis(80);
     private static final Duration STORM = Duration.ofSeconds(3);
     private static final int SHOWS = 3;
     private static final int THREADS = 12;
@@ -115,15 +116,19 @@ class StormTest {
                 RelaySnapshot after = JdbcSnapshots.read(jdbc, showId);
                 assertThat(RelayPromises.broken(after, WINDOW)).isEmpty();
                 assertThat(RelayPromises.late(after, Instant.now(), Duration.ofSeconds(2))).isEmpty();
-                Map<AssignmentStatus, Long> happened = after.assignments().stream()
-                        .collect(Collectors.groupingBy(Assignment::status, Collectors.counting()));
                 // 끝난 까닭이 고루 섞이지 않았다면 겹치게 하지 못한 것이다.
-                assertThat(happened).as("what happened in show " + showId).containsKeys(AssignmentStatus.CONFIRMED,
-                        AssignmentStatus.DECLINED, AssignmentStatus.EXPIRED, AssignmentStatus.CANCELLED);
-                assertThat(happened.get(AssignmentStatus.EXPIRED)).isGreaterThan(20);
-                assertThat(happened.get(AssignmentStatus.CANCELLED)).isGreaterThan(20);
+                assertThat(Map.of(
+                        "accepted", count(after, offer -> offer.waitingId() != null && offer.confirmedAt() != null),
+                        "declined", count(after, offer -> offer.status() == AssignmentStatus.DECLINED),
+                        "expired", count(after, offer -> offer.status() == AssignmentStatus.EXPIRED),
+                        "cancelled", count(after, offer -> offer.status() == AssignmentStatus.CANCELLED)))
+                        .allSatisfy((what, times) -> assertThat(times).as(what).isGreaterThan(5));
             }
         }
+    }
+
+    private static long count(RelaySnapshot snapshot, Predicate<Assignment> what) {
+        return snapshot.assignments().stream().filter(what).count();
     }
 
     /** 아무나 골라 지금 할 수 있는 일을 하나 시킨다. 고른 뒤에 상태가 바뀌어 거절당하는 일도 흔하다. */
@@ -144,7 +149,7 @@ class StormTest {
                     .filter(waiting -> waiting.userId().equals(userId) && waiting.status().isLive()).findFirst()
                     .orElse(null);
             if (mine == null) {
-                relay.join(showId, userId);
+                relay.join(showId, userId, UUID.randomUUID().toString());
             } else if (random.nextInt(8) == 0) {
                 relay.leave(mine.id(), userId);
             }

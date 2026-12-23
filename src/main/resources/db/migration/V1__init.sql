@@ -24,13 +24,16 @@ CREATE INDEX seats_empty ON seats (show_id, empty_since, id) WHERE empty_since I
 
 -- 대기. id가 작을수록 앞 순번이다.
 CREATE TABLE waitings (
-    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    show_id   bigint      NOT NULL REFERENCES shows,
-    user_id   text        NOT NULL,
-    status    text        NOT NULL CHECK (status IN ('WAITING', 'OFFERED', 'SEATED', 'LAPSED', 'LEFT')),
-    joined_at timestamptz NOT NULL,
-    ended_at  timestamptz,
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    show_id    bigint      NOT NULL REFERENCES shows,
+    user_id    text        NOT NULL,
+    request_id text        NOT NULL,
+    status     text        NOT NULL CHECK (status IN ('WAITING', 'OFFERED', 'SEATED', 'LAPSED', 'LEFT')),
+    joined_at  timestamptz NOT NULL,
+    ended_at   timestamptz,
     UNIQUE (show_id, id),
+    -- 같은 등록 요청이 몇 번을 와도 줄에는 한 번만 선다.
+    UNIQUE (show_id, user_id, request_id),
     CHECK ((status IN ('WAITING', 'OFFERED')) = (ended_at IS NULL))
 );
 

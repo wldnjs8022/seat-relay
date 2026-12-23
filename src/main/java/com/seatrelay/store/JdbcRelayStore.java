@@ -80,31 +80,37 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     @Override
-    public Waiting joinLine(long showId, String userId, Instant now) {
+    public Optional<Waiting> findStanding(long showId, String userId, String requestId) {
+        return jdbc.sql("""
+                        SELECT * FROM waitings
+                        WHERE show_id = :showId AND user_id = :userId
+                          AND (request_id = :requestId OR status IN ('WAITING', 'OFFERED'))
+                        ORDER BY request_id = :requestId DESC
+                        LIMIT 1
+                        """)
+                .param("showId", showId)
+                .param("userId", userId)
+                .param("requestId", requestId)
+                .query(JdbcRelayStore::waiting)
+                .optional();
+    }
+
+    @Override
+    public Waiting joinLine(long showId, String userId, String requestId, Instant now) {
         // 같은 사람의 등록 둘이 겹치면(버튼 두 번 누르기) 뒤의 것은 앞의 것이 커밋하기를 기다렸다가 아무것도 넣지 않는다.
         Optional<Waiting> joined = jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, status, joined_at)
-                        VALUES (:showId, :userId, 'WAITING', :now)
-                        ON CONFLICT (show_id, user_id) WHERE status IN ('WAITING', 'OFFERED') DO NOTHING
+                        INSERT INTO waitings (show_id, user_id, request_id, status, joined_at)
+                        VALUES (:showId, :userId, :requestId, 'WAITING', :now)
+                        ON CONFLICT DO NOTHING
                         RETURNING *
                         """)
                 .param("showId", showId)
                 .param("userId", userId)
+                .param("requestId", requestId)
                 .param("now", utc(now))
                 .query(JdbcRelayStore::waiting)
                 .optional();
-        return joined.orElseGet(() -> findLiveWaiting(showId, userId));
-    }
-
-    private Waiting findLiveWaiting(long showId, String userId) {
-        return jdbc.sql("""
-                        SELECT * FROM waitings
-                        WHERE show_id = :showId AND user_id = :userId AND status IN ('WAITING', 'OFFERED')
-                        """)
-                .param("showId", showId)
-                .param("userId", userId)
-                .query(JdbcRelayStore::waiting)
-                .single();
+        return joined.or(() -> findStanding(showId, userId, requestId)).orElseThrow();
     }
 
     /**
@@ -145,6 +151,15 @@ public class JdbcRelayStore implements RelayStore {
                 .param("userId", waiting.userId())
                 .param("now", utc(now))
                 .param("expiresAt", utc(expiresAt)));
+    }
+
+    @Override
+    public Assignment extend(Assignment offer, Instant expiresAt) {
+        return jdbc.sql("UPDATE assignments SET expires_at = :expiresAt WHERE id = :id AND status = 'OFFERED' RETURNING *")
+                .param("id", offer.id())
+                .param("expiresAt", utc(expiresAt))
+                .query(JdbcRelayStore::assignment)
+                .single();
     }
 
     @Override
@@ -199,7 +214,7 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     static Waiting waiting(ResultSet rs, int row) throws SQLException {
-        return new Waiting(rs.getLong("id"), rs.getLong("show_id"), rs.getString("user_id"),
+        return new Waiting(rs.getLong("id"), rs.getLong("show_id"), rs.getString("user_id"), rs.getString("request_id"),
                 WaitingStatus.valueOf(rs.getString("status")), instant(rs, "joined_at"), instant(rs, "ended_at"));
     }
 

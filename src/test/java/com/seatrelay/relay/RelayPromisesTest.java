@@ -56,14 +56,9 @@ class RelayPromisesTest {
 
     @Test
     void expiringTooEarlyBreaksP3() {
-        InMemoryRelayStore store = new InMemoryRelayStore(SHOW, 3, START) {
-            @Override
-            public List<Assignment> findOverdueOffers(long showId, Instant now, int limit) {
-                return super.findOverdueOffers(showId, now.plus(Duration.ofMinutes(2)), limit);
-            }
-        };
-
-        assertThat(RelayPromises.broken(play(store), MIN)).anyMatch(line -> line.startsWith("P3"));
+        assertBreaks("P3", changing(6, offer -> new Assignment(offer.id(), offer.showId(), offer.seatId(),
+                offer.waitingId(), offer.userId(), offer.status(), offer.offeredAt(), offer.endedAt().plusMillis(1),
+                null, offer.endedAt())));
     }
 
     @Test
@@ -101,8 +96,8 @@ class RelayPromisesTest {
         // 아무도 만료하지 않는다. 좌석은 "제안 중"이라 빈 것이 아니므로 P1~P5로는 보이지 않는다.
         InMemoryRelayStore store = new InMemoryRelayStore(SHOW, 3, START);
         RelayEngine engine = new RelayEngine(store, WINDOW);
-        engine.join(SHOW, "a", START);
-        engine.join(SHOW, "b", START.plusSeconds(1));
+        engine.join(SHOW, "a", "1", START);
+        engine.join(SHOW, "b", "1", START.plusSeconds(1));
         engine.cancel(SHOW, 1, "buyer-1", START.plusSeconds(2));
         Instant deadline = store.findOpenOffer(1).orElseThrow().expiresAt();
         Duration patience = Duration.ofSeconds(1);
@@ -129,7 +124,7 @@ class RelayPromisesTest {
         Instant now = START;
         for (String user : List.of("a", "b", "c", "d")) {
             now = now.plusSeconds(1);
-            engine.join(SHOW, user, now);
+            engine.join(SHOW, user, "1", now);
         }
         for (long seat = 1; seat <= 2; seat++) {
             now = now.plusSeconds(1);

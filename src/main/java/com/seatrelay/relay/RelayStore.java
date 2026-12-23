@@ -24,8 +24,11 @@ public interface RelayStore {
 
     boolean hasEmptySeat(long showId);
 
-    /** 줄에 세운다. 이 사람의 살아 있는 대기가 이미 있으면 새로 만들지 않고 그것을 돌려준다. */
-    Waiting joinLine(long showId, String userId, Instant now);
+    /** 이 사람이 같은 요청으로 이미 선 대기. 끝난 것이어도 그것이다. 없으면 이 사람의 살아 있는 대기. */
+    Optional<Waiting> findStanding(long showId, String userId, String requestId);
+
+    /** 줄에 세운다. 그사이 {@link #findStanding}이 찾을 대기가 생겼으면 새로 만들지 않고 그것을 돌려준다. */
+    Waiting joinLine(long showId, String userId, String requestId, Instant now);
 
     /**
      * 빈 좌석과 그 좌석을 받을 수 있는 사람의 짝 가운데 순번이 가장 앞선 것. 전에 그 좌석을 제안받은 적이 있는 사람은 그 좌석을
@@ -35,6 +38,9 @@ public interface RelayStore {
 
     /** 제안을 만든다. 좌석은 주인이 생기고 대기는 OFFERED가 된다. */
     void offer(Match match, Instant now, Instant expiresAt);
+
+    /** 열린 제안의 마감을 미룬다. 마감이 바뀐 제안을 돌려준다. */
+    Assignment extend(Assignment offer, Instant expiresAt);
 
     /** 제안을 확정한다. 대기는 SEATED로 끝난다. */
     void confirm(Assignment offer, Instant now);

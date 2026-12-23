@@ -5,6 +5,7 @@ const POLL_MS = 1000;
 const SILENT_AFTER_MS = 5000;
 const OFFERS_SHOWN = 5;
 const LINE_SHOWN = 10;
+const MARGIN_MS = 1000; // 내 차례의 남은 시간은 이만큼 짧게 보여 준다. 누른 것이 서버에 닿고 차례를 기다릴 시간이다.
 const DEMO_SHOW = { title: '겨울 콘서트', rows: 6, seatsPerRow: 12, closesInMinutes: 60 };
 const NAMES = ['minji', 'seojun', 'haeun', 'doyun', 'jiwoo', 'yejun', 'sua', 'siwoo', 'ara', 'juwon', 'nari', 'taeo',
   'bora', 'eunho', 'dahye', 'gunwoo', 'yuna', 'hyunsu', 'sol', 'inha'];
@@ -25,9 +26,10 @@ const state = {
 
 // ---- API
 
-async function api(method, path, { as, body } = {}) {
+async function api(method, path, { as, key, body } = {}) {
   const headers = {};
   if (as) headers['X-User-Id'] = as;
+  if (key) headers['Idempotency-Key'] = key;
   if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {
     method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(8000),
@@ -44,7 +46,8 @@ async function api(method, path, { as, body } = {}) {
 const answerOffer = (assignmentId, userId, answer) =>
   api('POST', `/api/assignments/${assignmentId}/${answer}`, { as: userId });
 const cancelTicket = (assignmentId, userId) => api('POST', `/api/assignments/${assignmentId}/cancel`, { as: userId });
-const joinLine = userId => api('POST', `/api/shows/${state.showId}/waitings`, { as: userId });
+const joinLine = (userId, key = crypto.randomUUID()) =>
+  api('POST', `/api/shows/${state.showId}/waitings`, { as: userId, key });
 
 // ---- 읽기
 
@@ -262,8 +265,13 @@ function renderMe() {
   }
 }
 
+let joinKey = null;
+
 async function join(userId) {
-  const place = await joinLine(userId);
+  // 답을 듣기 전에 다시 누르면 같은 요청이다. 처음 것을 받고 멈췄던 서버가 나중에 깨어나도 줄에 두 번 서지 않는다.
+  joinKey ??= crypto.randomUUID();
+  const place = await joinLine(userId, joinKey);
+  joinKey = null;
   state.me = { userId, waitingId: place.waitingId };
   localStorage.setItem(`me-${state.showId}`, JSON.stringify(state.me));
 }
@@ -291,7 +299,7 @@ function tick() {
     row.querySelector('time').textContent = remaining(left);
   }
   for (const node of $('me').querySelectorAll('[data-expires-at]')) {
-    node.textContent = remaining(Date.parse(node.dataset.expiresAt) - at);
+    node.textContent = remaining(Date.parse(node.dataset.expiresAt) - at - MARGIN_MS);
   }
   const close = Date.parse(state.board.show.offersCloseAt) - at;
   $('close-in').textContent = close > 0 ? remaining(close) : '지났습니다';

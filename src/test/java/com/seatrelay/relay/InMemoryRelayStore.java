@@ -85,13 +85,19 @@ public class InMemoryRelayStore implements RelayStore {
     }
 
     @Override
-    public Waiting joinLine(long showId, String userId, Instant now) {
-        for (Waiting waiting : waitings.values()) {
-            if (waiting.userId().equals(userId) && waiting.status().isLive()) {
-                return waiting;
-            }
+    public Optional<Waiting> findStanding(long showId, String userId, String requestId) {
+        List<Waiting> mine = waitings.values().stream().filter(waiting -> waiting.userId().equals(userId)).toList();
+        return mine.stream().filter(waiting -> waiting.requestId().equals(requestId)).findFirst()
+                .or(() -> mine.stream().filter(waiting -> waiting.status().isLive()).findFirst());
+    }
+
+    @Override
+    public Waiting joinLine(long showId, String userId, String requestId, Instant now) {
+        Optional<Waiting> standing = findStanding(showId, userId, requestId);
+        if (standing.isPresent()) {
+            return standing.get();
         }
-        Waiting joined = new Waiting(waitings.size() + 1, showId, userId, WaitingStatus.WAITING, now, null);
+        Waiting joined = new Waiting(waitings.size() + 1, showId, userId, requestId, WaitingStatus.WAITING, now, null);
         waitings.put(joined.id(), joined);
         line.add(joined.id());
         return joined;
@@ -125,6 +131,15 @@ public class InMemoryRelayStore implements RelayStore {
         seats.put(seat.id(), new Seat(seat.id(), null));
         line.remove(waiting.id());
         put(waiting, WaitingStatus.OFFERED, null);
+    }
+
+    @Override
+    public Assignment extend(Assignment offer, Instant expiresAt) {
+        openOffers.remove(offer);
+        Assignment extended = new Assignment(offer.id(), offer.showId(), offer.seatId(), offer.waitingId(), offer.userId(),
+                AssignmentStatus.OFFERED, offer.offeredAt(), expiresAt, null, null);
+        put(extended);
+        return extended;
     }
 
     @Override
@@ -168,7 +183,7 @@ public class InMemoryRelayStore implements RelayStore {
     }
 
     private void put(Waiting waiting, WaitingStatus status, Instant endedAt) {
-        waitings.put(waiting.id(), new Waiting(waiting.id(), waiting.showId(), waiting.userId(), status,
-                waiting.joinedAt(), endedAt));
+        waitings.put(waiting.id(), new Waiting(waiting.id(), waiting.showId(), waiting.userId(), waiting.requestId(),
+                status, waiting.joinedAt(), endedAt));
     }
 }

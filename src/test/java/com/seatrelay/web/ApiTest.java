@@ -7,6 +7,7 @@ import com.jayway.jsonpath.JsonPath;
 import com.seatrelay.IntegrationTest;
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,6 +77,17 @@ class ApiTest {
     }
 
     @Test
+    void theSameJoinSentAgainReturnsTheSamePlace() {
+        int kim = read(postJoin(showId, "kim", "1"), 200, "$.waitingId");
+
+        assertThat(this.<Integer>read(postJoin(showId, "kim", "1"), 200, "$.waitingId")).isEqualTo(kim);
+        mvc.delete().uri("/api/waitings/{id}", kim).header("X-User-Id", "kim").exchange();
+        assertThat(this.<Integer>read(postJoin(showId, "kim", "1"), 200, "$.waitingId")).isEqualTo(kim);
+        assertThat(this.<Integer>board("$.waitingCount")).isZero();
+        assertThat(this.<Integer>read(postJoin(showId, "kim", "2"), 200, "$.waitingId")).isGreaterThan(kim);
+    }
+
+    @Test
     void leavingTheLine() {
         int kim = join("kim");
 
@@ -94,21 +106,35 @@ class ApiTest {
         assertRefused(post("/api/assignments/999999999/accept", "kim", null), 404, "NOT_FOUND");
         assertRefused(mvc.get().uri("/api/waitings/{id}", kim).header("X-User-Id", "lee").exchange(), 404, "NOT_FOUND");
         assertRefused(mvc.get().uri("/api/shows/999999999").exchange(), 404, "NOT_FOUND");
-        assertRefused(post("/api/shows/999999999/waitings", "kim", null), 404, "NOT_FOUND");
+        assertRefused(postJoin(999999999, "kim", "1"), 404, "NOT_FOUND");
     }
 
     @Test
     void badRequestsAreRefusedBeforeTheyReachTheRules() {
-        assertThat(post("/api/shows/" + showId + "/waitings", null, null)).hasStatus(400);
-        assertThat(post("/api/shows/" + showId + "/waitings", " ", null)).hasStatus(400);
-        assertThat(post("/api/shows/" + showId + "/waitings", "k".repeat(41), null)).hasStatus(400);
+        assertThat(postJoin(showId, null, "1")).hasStatus(400);
+        assertThat(postJoin(showId, " ", "1")).hasStatus(400);
+        assertThat(postJoin(showId, "k".repeat(41), "1")).hasStatus(400);
+        assertThat(postJoin(showId, "kim", null)).hasStatus(400);
+        assertThat(postJoin(showId, "kim", " ")).hasStatus(400);
+        assertThat(postJoin(showId, "kim", "1".repeat(65))).hasStatus(400);
         assertThat(post("/api/shows", null, """
                 {"title": "", "rows": 0, "seatsPerRow": 2, "closesInMinutes": 60}""")).hasStatus(400);
         assertThat(post("/api/shows", null, "{")).hasStatus(400);
     }
 
     private int join(String userId) {
-        return read(post("/api/shows/" + showId + "/waitings", userId, null), 200, "$.waitingId");
+        return read(postJoin(showId, userId, UUID.randomUUID().toString()), 200, "$.waitingId");
+    }
+
+    private MvcTestResult postJoin(int showId, String userId, String key) {
+        var request = mvc.post().uri("/api/shows/{id}/waitings", showId);
+        if (userId != null) {
+            request.header("X-User-Id", userId);
+        }
+        if (key != null) {
+            request.header("Idempotency-Key", key);
+        }
+        return request.exchange();
     }
 
     /** 처음 예매한 사람이 취소한다. */

@@ -50,11 +50,11 @@ public class RelayService {
         this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    public Waiting join(long showId, String userId) {
+    public Waiting join(long showId, String userId, String requestId) {
         Optional<Waiting> joined = gate.together(showId,
-                () -> locked(showId, lock::shared, (show, now) -> engine.joinIfFull(show, userId, now)));
+                () -> locked(showId, lock::shared, (show, now) -> engine.joinIfFull(show, userId, requestId, now)));
         // 줄에 세우는 것으로 끝나지 않으면 공유 잠금을 놓고 배타 잠금으로 처음부터 다시 한다. 쥔 채로 올리면 둘이 서로를 기다린다.
-        return joined.orElseGet(() -> alone(showId, (show, now) -> engine.join(show, userId, now)));
+        return joined.orElseGet(() -> alone(showId, (show, now) -> engine.join(show, userId, requestId, now)));
     }
 
     public Waiting leave(long waitingId, String userId) {
@@ -74,7 +74,7 @@ public class RelayService {
     }
 
     /**
-     * 마감이 지난 제안을 {@code limit}개까지 만료하고 다음 사람에게 넘긴다. 만료한 수를 돌려준다.
+     * 마감이 지난 제안을 {@code limit}개까지 만료하고 다음 사람에게 넘긴다. 처리한 수를 돌려준다.
      *
      * <p>스위퍼는 서버에 하나뿐이라 문을 지나지 않고, DB 잠금도 잠깐만 기다린다. 막힌 공연 하나를 기다리느라 다른 공연의 만료가 늦어지면
      * 안 된다.

@@ -52,7 +52,7 @@ class CrashAtEverySqlTest {
         JOIN_A_FULL_SHOW(LONG) {
             @Override
             void send(World world) {
-                world.relay.join(world.showId, "kim");
+                world.join("kim");
             }
         },
         JOIN_WHEN_A_SEAT_IS_EMPTY(LONG) {
@@ -63,7 +63,7 @@ class CrashAtEverySqlTest {
 
             @Override
             void send(World world) {
-                world.relay.join(world.showId, "kim");
+                world.join("kim");
             }
         },
         CANCEL(LONG) {
@@ -231,7 +231,7 @@ class CrashAtEverySqlTest {
 
         private void join(String... userIds) {
             for (String userId : userIds) {
-                relay.join(showId, userId);
+                relay.join(showId, userId, "1");
             }
         }
 
