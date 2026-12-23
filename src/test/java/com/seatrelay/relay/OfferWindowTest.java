@@ -26,9 +26,23 @@ class OfferWindowTest {
     }
 
     @Test
-    void itNeverShrinksBelowTheMinimumAndNeverOutlivesTheClose() {
-        assertThat(windowAt(Duration.ofMinutes(3))).isEqualTo(Duration.ofMinutes(1));
+    void whenAShareWouldFallBelowTheMinimumFewerPeopleShareAllOfTheTimeLeft() {
+        assertThat(windowAt(Duration.ofSeconds(210))).isEqualTo(Duration.ofSeconds(70));
+        assertThat(windowAt(Duration.ofSeconds(119))).isEqualTo(Duration.ofSeconds(119));
         assertThat(windowAt(Duration.ofMinutes(1))).isEqualTo(Duration.ofMinutes(1));
+    }
+
+    @Test
+    void peopleWhoNeverAnswerUseUpTheTimeToTheVeryEndAndNobodyGetsLessThanTheMinimum() {
+        for (int seconds = 60; seconds <= 3600; seconds++) {
+            Instant now = CLOSE.minusSeconds(seconds);
+            while (now.isBefore(CLOSE)) {
+                Instant deadline = window.expiresAt(now, CLOSE).orElseThrow();
+                assertThat(Duration.between(now, deadline)).isBetween(Duration.ofMinutes(1), Duration.ofMinutes(5));
+                now = deadline;
+            }
+            assertThat(now).isEqualTo(CLOSE);
+        }
     }
 
     @Test

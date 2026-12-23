@@ -8,8 +8,9 @@ import java.util.Optional;
 /**
  * 한 사람에게 답할 시간을 얼마나 줄지 정한다.
  *
- * <p>남은 시간을 {@code rounds}로 나눈 만큼 주되 {@code min}보다 짧게도 {@code max}보다 길게도 주지 않는다. 마감이 가까울수록
- * 짧아져서 좌석이 마감 전에 여러 사람을 거칠 수 있다. {@code rounds}가 1이면 늘 {@code max}인 고정 시간이다.
+ * <p>남은 시간을 {@code rounds}명이 똑같이 나눠 가진다고 보고 한 사람 몫을 준다. 마감이 가까울수록 짧아져서 좌석이 마감 전에 여러
+ * 사람을 거칠 수 있다. 몫은 {@code max}를 넘지 않고, {@code min}보다 짧아질 것 같으면 나누는 사람 수를 줄인다. {@code rounds}가
+ * 1이면 늘 {@code max}인 고정 시간이다.
  */
 public record OfferWindow(Duration min, Duration max, int rounds) {
 
@@ -28,8 +29,10 @@ public record OfferWindow(Duration min, Duration max, int rounds) {
         if (left.compareTo(min) < 0) {
             return Optional.empty();
         }
-        Duration share = left.dividedBy(rounds);
-        Duration window = share.compareTo(min) < 0 ? min : share.compareTo(max) > 0 ? max : share;
+        // 남은 시간이 min의 2.5배면 셋이 아니라 둘이 나눈다. min씩 떼어 주면 끝에 아무에게도 못 줄 자투리가 남는다.
+        long people = Math.min(rounds, left.dividedBy(min));
+        Duration share = left.dividedBy(people);
+        Duration window = share.compareTo(max) > 0 ? max : share;
         // DB의 timestamptz는 마이크로초까지라서 여기서 맞춰 둔다.
         return Optional.of(now.plus(window).truncatedTo(ChronoUnit.MICROS));
     }
