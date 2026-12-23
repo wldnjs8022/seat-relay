@@ -3,10 +3,12 @@ package com.seatrelay.lab;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.seatrelay.relay.OfferWindow;
+import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.service.OfferSweeper;
 import com.seatrelay.service.RelayProperties;
 import com.seatrelay.service.RelayService;
 import com.seatrelay.store.JdbcRelayStore;
+import com.seatrelay.store.JdbcSnapshots;
 import com.seatrelay.store.ShowLock;
 import com.seatrelay.store.ShowStore;
 import java.io.IOException;
@@ -44,6 +46,7 @@ class LockCostLab {
     /** 서버마다 등록을 쉬지 않고 보내는 사람. 서버 안의 문이 이 가운데 다섯씩 DB로 들여보낸다. */
     private static final int JOINERS_PER_SERVER = 16;
     private static final int CONNECTIONS_PER_SERVER = 20;
+    private static final Duration WINDOW = Duration.ofMinutes(10);
 
     /** @param refused 너무 오래 기다려서 503으로 답했을 등록과 취소 */
     private record Cost(String lock, long joinsPerSecond, long cancelMedian, long cancelSlowest, int cancels, int refused) {
@@ -123,8 +126,8 @@ class LockCostLab {
         List<Long> turns = new ArrayList<>();
         long started = System.nanoTime();
         OfferSweeper sweeper = new OfferSweeper(new ShowStore(db.jdbc), new RelayService(new JdbcRelayStore(db.jdbc),
-                new ShowStore(db.jdbc), new ShowLock(db.jdbc), new RelayProperties(new OfferWindow(Duration.ofMinutes(10),
-                        Duration.ofMinutes(10), 1), 2, Duration.ZERO), db.serviceTransactions) {
+                new ShowStore(db.jdbc), new ShowLock(db.jdbc),
+                new RelayProperties(new OfferWindow(WINDOW, WINDOW, 1), 2, Duration.ZERO), db.serviceTransactions) {
             @Override
             public int expireOverdue(long show, int limit) {
                 long from = System.nanoTime();
@@ -216,15 +219,16 @@ class LockCostLab {
                 one.get();
             }
         }
+        // 잠금을 바꿔도 약속은 똑같이 지켜야 속도만 견줄 수 있다.
+        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW)).isEmpty();
         waits.sort(null);
         return new Cost(name, joined.get() / RUN.toSeconds(), waits.get(waits.size() / 2) / 1_000, waits.getLast() / 1_000,
                 waits.size(), refused.get());
     }
 
     private static RelayService server(LabDatabase db, ShowLock lock) {
-        Duration window = Duration.ofMinutes(10);
         return new RelayService(new JdbcRelayStore(db.jdbc), new ShowStore(db.jdbc), lock,
-                new RelayProperties(new OfferWindow(window, window, 1), 2, Duration.ZERO), db.serviceTransactions);
+                new RelayProperties(new OfferWindow(WINDOW, WINDOW, 1), 2, Duration.ZERO), db.serviceTransactions);
     }
 
     private static void report(List<Cost> costs) throws IOException {

@@ -99,7 +99,7 @@ class OfferWindowLab {
     /**
      * @param willing 시간이 넉넉했다면 공연 마감 전에 받겠다고 답했을 사람
      * @param tooLate 그 가운데 답하기 전에 시간이 지난 사람
-     * @param lapsed 시간 안에 답하지 않아 줄에서 빠진 사람
+     * @param lapsed 시간 안에 답하지 않아 줄에서 빠진 횟수. 늦은 사람은 다시 줄을 서므로 한 사람이 여러 번 빠지기도 한다
      * @param declinedOut 마지막 제안을 거절해 줄에서 빠진 사람. 끌기만 하는 사람은 세지 않는다
      * @param resaleMinutes 다시 팔린 취소표마다, 취소된 때부터 새 주인이 확정한 때까지
      */
@@ -158,7 +158,7 @@ class OfferWindowLab {
                         simulate(cancelling, crowd, 0, policy.window(), MAX_OFFERS))))).toList();
 
         StringBuilder csv = new StringBuilder("취소가 나오는 때,사람들,정책,나온 취소표,끝내 비운 비율(%),받으려 했지만 늦은 비율(%),"
-                + "답하지 못해 줄에서 빠진 사람(공연마다),새 주인을 만나기까지(분) 중앙값,열에 아홉\n");
+                + "답하지 못해 줄에서 빠진 횟수(공연마다),새 주인을 만나기까지(분) 중앙값,열에 아홉\n");
         for (Row row : rows) {
             csv.append("%s,%s,%s,%d,%.2f,%.2f,%.1f,%d,%d%n".formatted(row.cancelling().name(), row.crowd().name(),
                     row.policy().name(), row.tally().released(), row.tally().unsoldPercent(), row.tally().tooLatePercent(),

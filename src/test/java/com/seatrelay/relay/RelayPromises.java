@@ -17,7 +17,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 약속 P1~P6(docs/design.md)을 어겼는지 표에 남은 행만 읽어 찾는다. 테스트와 실험이 모두 이 검사기를 쓴다.
+ * 약속 P1~P6(docs/design.md)을 어겼는지 표에 남은 행만 읽어 찾는다. 테스트와 실험이 함께 쓴다.
  *
  * <p>규칙 코드({@link RelayEngine})를 부르지 않는다. 배정과 대기의 시각을 순서대로 되감아 그때그때의 줄과 빈 좌석을 다시 만들고,
  * 제안마다 "그 순간 이 좌석을 받을 수 있는 더 앞선 사람이 있었나"를, 순간마다 "받을 사람이 있는데 빈 좌석이 있었나"를 본다. 한

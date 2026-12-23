@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.seatrelay.lab.WithoutShowLock.RowLock;
 import com.seatrelay.lab.WithoutShowLock.Way;
+import com.seatrelay.relay.RelayPromises;
+import com.seatrelay.store.JdbcSnapshots;
 import com.seatrelay.store.ShowLock;
 import com.seatrelay.store.ShowStore;
 import java.io.IOException;
@@ -82,13 +84,14 @@ class RaceLab {
      * @param heldByTwo 살아 있는 배정이 둘인 좌석
      * @param takenAway 확정됐다는 답을 듣고도 좌석을 뺏긴 사람
      * @param leftEmpty 받을 수 있는 사람이 기다리는데 모든 요청이 끝난 뒤에도 비어 있는 좌석
+     * @param skipping 앞사람이 기다리는데 뒷사람에게 간 제안
      * @param passedOver 나온 좌석 수 안에 드는 앞 순번인데 끝내 못 받은 사람
      */
     private record Tally(String method, Race race, int overlapped, int heldByTwo, int takenAway, int leftEmpty,
-            int passedOver, int errors, int retries, double millisPerRound) {
+            int skipping, int passedOver, int errors, int retries, double millisPerRound) {
 
         private int harmed() {
-            return heldByTwo + takenAway + leftEmpty + passedOver + errors;
+            return heldByTwo + takenAway + leftEmpty + skipping + passedOver + errors;
         }
     }
 
@@ -153,9 +156,11 @@ class RaceLab {
 
     // ---- 요청 둘이 겹치는 판 ----
 
+    /**
+     * 다시 한 트랜잭션의 수와 걸린 시간은 적지 않는다. 서로 다른 공연 {@value #LANES}개를 함께 돌리는데, SERIALIZABLE은 다른 공연의
+     * 트랜잭션과도 부딪쳐 되돌려진다. 이 둘은 공연을 하나씩 돌리는 {@link #rush}에서만 잰다.
+     */
     private static Tally duel(String method, Race race, LabDatabase db, Contender contender) throws Exception {
-        int retriesBefore = contender.retries();
-        long started = System.nanoTime();
         List<Played> played = new ArrayList<>();
         try (ExecutorService lanes = Executors.newFixedThreadPool(LANES);
                 ExecutorService partners = Executors.newFixedThreadPool(LANES)) {
@@ -178,7 +183,6 @@ class RaceLab {
                 played.addAll(lane.get());
             }
         }
-        double millis = (System.nanoTime() - started) / 1e6 * LANES / race.rounds;
 
         Map<Long, String> statuses = new HashMap<>();
         db.jdbc.sql("SELECT id, status FROM assignments").query(rs -> {
@@ -190,8 +194,8 @@ class RaceLab {
         int errors = (int) played.stream().flatMap(one -> List.of(one.first(), one.second()).stream())
                 .filter(shot -> shot.answer() == null).count();
         int overlapped = (int) played.stream().filter(one -> one.first().overlaps(one.second())).count();
-        return new Tally(method, race, overlapped, heldByTwo(db, race), takenAway, leftEmpty(db, race), 0, errors,
-                contender.retries() - retriesBefore, millis);
+        return new Tally(method, race, overlapped, heldByTwo(db, race), takenAway, leftEmpty(db, race), 0, 0, errors,
+                0, 0);
     }
 
     private static Played play(Race race, LabDatabase db, Contender contender, long lead, SplittableRandom random,
@@ -314,7 +318,10 @@ class RaceLab {
             }
         }
         int leftEmpty = leftEmpty(db, Race.RUSH);
-        // 남은 빈 좌석을 스위퍼가 앞사람부터 메운 뒤에도 순번이 어긋나 있나.
+        int skipping = (int) showIds.stream()
+                .flatMap(showId -> RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), Duration.ZERO).stream())
+                .filter(broken -> broken.startsWith("P4")).count();
+        // 건너뛰었어도 곧 다른 좌석을 받은 사람이 많다. 남은 빈 좌석을 스위퍼가 앞사람부터 메운 뒤에도 못 받은 사람은 따로 센다.
         showIds.forEach(contender::sweep);
         int passedOver = db.jdbc.sql("""
                         SELECT count(*) FROM (
@@ -326,8 +333,8 @@ class RaceLab {
                           AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.waiting_id = line.id)
                         """)
                 .param("race", Race.RUSH.name()).query(Integer.class).single();
-        return new Tally(method, Race.RUSH, RUSHES, heldByTwo(db, Race.RUSH), 0, leftEmpty, passedOver, errors,
-                contender.retries() - retriesBefore, nanos / 1e6 / RUSHES);
+        return new Tally(method, Race.RUSH, RUSHES, heldByTwo(db, Race.RUSH), 0, leftEmpty, skipping, passedOver,
+                errors, contender.retries() - retriesBefore, nanos / 1e6 / RUSHES);
     }
 
     // ---- 끝난 뒤 표 읽기 ----
@@ -353,12 +360,14 @@ class RaceLab {
 
     private static void report(List<Tally> tallies) throws IOException {
         StringBuilder csv = new StringBuilder("방법,겹친 요청,판,정말 겹쳐서 돈 판,둘이 가진 좌석,확정된 뒤 뺏긴 사람,"
-                + "사람을 두고 비어 있는 좌석,앞인데 못 받은 사람,오류로 끝난 요청,다시 한 트랜잭션,한 판에 걸린 시간(ms)\n");
+                + "사람을 두고 비어 있는 좌석,오류로 끝난 요청,앞사람을 건너뛴 제안,앞인데 못 받은 사람,다시 한 트랜잭션,"
+                + "한 판에 걸린 시간(ms)\n");
         for (Tally tally : tallies) {
+            boolean rush = tally.race() == Race.RUSH;
             csv.append(String.join(",", tally.method(), tally.race().label, "" + tally.race().rounds,
-                    tally.race() == Race.RUSH ? "" : "" + tally.overlapped(), "" + tally.heldByTwo(), "" + tally.takenAway(),
-                    "" + tally.leftEmpty(), "" + tally.passedOver(), "" + tally.errors(), "" + tally.retries(),
-                    "%.1f".formatted(tally.millisPerRound()))).append('\n');
+                    rush ? "" : "" + tally.overlapped(), "" + tally.heldByTwo(), "" + tally.takenAway(),
+                    "" + tally.leftEmpty(), "" + tally.errors(), rush ? "%d,%d,%d,%.1f".formatted(tally.skipping(),
+                            tally.passedOver(), tally.retries(), tally.millisPerRound()) : ",,,")).append('\n');
         }
         System.out.println(csv);
         Files.writeString(Path.of("docs/results/race.csv"), csv);
