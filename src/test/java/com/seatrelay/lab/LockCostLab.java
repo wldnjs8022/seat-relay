@@ -34,22 +34,27 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * 실험 2. 공연마다 한 번에 하나씩 처리하면 무엇을 치르나. 등록이 몰릴 때와 만료가 밀렸을 때를 잰다.
  *
  * <p>앞의 것은 서버 두 대가 한 공연의 등록을 쉬지 않고 받는 동안 취소를 0.1초마다 하나씩 끼워 넣는다. 서비스는 그대로 두고 공연 잠금만 바꾼다.
- * 등록을 1초에 몇 건 받는지, 취소 하나가 끝나기까지 얼마나 기다리는지를 본다.
+ * 등록을 1초에 몇 건 받는지, 취소 하나가 끝나기까지 얼마나 기다리는지를 본다. 운영과 달리 DB의 제한 시간은 걸지 않는다. 걸면 막힌 취소가
+ * 4초에 끊겨서 얼마나 더 기다렸을지 보이지 않는다.
  */
 @Tag("lab")
 @Tag("cost")
 class LockCostLab {
 
     private static final Duration WARM_UP = Duration.ofSeconds(2);
-    private static final Duration RUN = Duration.ofSeconds(6);
+    private static final Duration RUN = Duration.ofSeconds(10);
     private static final Duration BETWEEN_CANCELS = Duration.ofMillis(100);
     /** 서버마다 등록을 쉬지 않고 보내는 사람. 서버 안의 문이 이 가운데 다섯씩 DB로 들여보낸다. */
     private static final int JOINERS_PER_SERVER = 16;
     private static final int CONNECTIONS_PER_SERVER = 20;
     private static final Duration WINDOW = Duration.ofMinutes(10);
 
-    /** @param refused 너무 오래 기다려서 503으로 답했을 등록과 취소 */
-    private record Cost(String lock, long joinsPerSecond, long cancelMedian, long cancelSlowest, int cancels, int refused) {
+    /**
+     * @param cancelSlowest 등록이 멈춘 뒤에야 끝난 취소도 넣는다. 등록이 더 이어졌으면 더 기다렸을 것이다
+     * @param cancelled 등록이 이어지는 동안 끝난 취소
+     * @param refused 너무 오래 기다려서 503으로 답했을 등록과 취소
+     */
+    private record Cost(String lock, long joinsPerSecond, long cancelMedian, long cancelSlowest, int cancelled, int refused) {
     }
 
     @Test
@@ -183,6 +188,7 @@ class LockCostLab {
         long end = measureFrom + RUN.toNanos();
         AtomicInteger joined = new AtomicInteger();
         AtomicInteger refused = new AtomicInteger();
+        int cancelled = 0;
         try (ExecutorService threads = Executors.newFixedThreadPool(2 * JOINERS_PER_SERVER)) {
             List<Future<?>> joining = new ArrayList<>();
             for (int i = 0; i < 2 * JOINERS_PER_SERVER; i++) {
@@ -210,9 +216,13 @@ class LockCostLab {
                     servers.get(i % 2).cancel(tickets.get(i), buyer);
                 } catch (PessimisticLockingFailureException e) {
                     refused.incrementAndGet();
+                    continue;
                 }
-                if (sent > measureFrom) {
-                    waits.add(System.nanoTime() - sent);
+                long done = System.nanoTime();
+                // 보낸 때로 가르면, 재기 전에 보내서 내내 막혀 있던 취소가 표에 나오지 않는다.
+                if (done > measureFrom) {
+                    waits.add(done - sent);
+                    cancelled += done < end ? 1 : 0;
                 }
             }
             for (Future<?> one : joining) {
@@ -223,7 +233,7 @@ class LockCostLab {
         assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW)).isEmpty();
         waits.sort(null);
         return new Cost(name, joined.get() / RUN.toSeconds(), waits.get(waits.size() / 2) / 1_000, waits.getLast() / 1_000,
-                waits.size(), refused.get());
+                cancelled, refused.get());
     }
 
     private static RelayService server(LabDatabase db, ShowLock lock) {
@@ -232,10 +242,11 @@ class LockCostLab {
     }
 
     private static void report(List<Cost> costs) throws IOException {
-        StringBuilder csv = new StringBuilder("공연 잠금,1초에 받은 등록,취소 하나가 끝나기까지: 중앙값(ms),가장 오래(ms),잰 취소,거절한 요청\n");
+        StringBuilder csv = new StringBuilder("공연 잠금,1초에 받은 등록,취소 하나가 끝나기까지: 중앙값(ms),가장 오래(ms),"
+                + "등록이 이어지는 동안 끝난 취소,거절한 요청\n");
         for (Cost cost : costs) {
             csv.append("%s,%d,%.1f,%.1f,%d,%d%n".formatted(cost.lock(), cost.joinsPerSecond(), cost.cancelMedian() / 1e3,
-                    cost.cancelSlowest() / 1e3, cost.cancels(), cost.refused()));
+                    cost.cancelSlowest() / 1e3, cost.cancelled(), cost.refused()));
         }
         System.out.println(csv);
         Files.writeString(Path.of("docs/results/cost.csv"), csv);
