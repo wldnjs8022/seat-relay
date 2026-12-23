@@ -10,6 +10,7 @@ import com.seatrelay.relay.Waiting;
 import com.seatrelay.store.ShowLock;
 import com.seatrelay.store.ShowStore;
 import com.seatrelay.store.ShowStore.ShowAt;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.function.BiFunction;
@@ -22,12 +23,16 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * 규칙({@link RelayEngine})을 트랜잭션, 공연 잠금, DB 시각 안에서 돌린다.
  *
- * <p>순서가 중요하다. 트랜잭션을 열고, 공연을 잠그고, 그 뒤에 시각과 상태를 읽는다. 잠그기 전에 읽은 것은 쓰지 않는다. 배정과
- * 대기의 공연 번호는 바뀌지 않으므로 어느 공연을 잠글지는 먼저 읽어도 된다.
+ * <p>순서가 중요하다. 문({@link ShowGate})을 지나고, 트랜잭션을 열고, 공연을 잠그고, 그 뒤에 시각과 상태를 읽는다. 잠그기 전에 읽은
+ * 것은 쓰지 않는다. 배정과 대기의 공연 번호는 바뀌지 않으므로 어느 공연을 잠글지는 먼저 읽어도 된다.
  */
 @Service
 public class RelayService {
 
+    /** 문 앞에서 이만큼 기다려도 차례가 오지 않으면 503으로 답한다. */
+    private static final Duration PATIENCE = Duration.ofSeconds(3);
+
+    private final ShowGate gate = new ShowGate(PATIENCE);
     private final RelayEngine engine;
     private final RelayStore store;
     private final ShowStore shows;
@@ -46,36 +51,40 @@ public class RelayService {
     }
 
     public Waiting join(long showId, String userId) {
-        Optional<Waiting> joined =
-                locked(showId, lock::shared, (show, now) -> engine.joinIfFull(show, userId, now));
-        // 빈 좌석이 있으면 공유 잠금을 놓고 배타 잠금으로 처음부터 다시 한다. 쥔 채로 올리면 둘이 서로를 기다린다.
-        return joined.orElseGet(
-                () -> locked(showId, lock::exclusive, (show, now) -> engine.join(show, userId, now)));
+        Optional<Waiting> joined = gate.together(showId,
+                () -> locked(showId, lock::shared, (show, now) -> engine.joinIfFull(show, userId, now)));
+        // 줄에 세우는 것으로 끝나지 않으면 공유 잠금을 놓고 배타 잠금으로 처음부터 다시 한다. 쥔 채로 올리면 둘이 서로를 기다린다.
+        return joined.orElseGet(() -> alone(showId, (show, now) -> engine.join(show, userId, now)));
     }
 
     public Waiting leave(long waitingId, String userId) {
-        return locked(showOfWaiting(waitingId), lock::exclusive,
-                (show, now) -> engine.leave(show, waitingId, userId, now));
+        return alone(showOfWaiting(waitingId), (show, now) -> engine.leave(show, waitingId, userId, now));
     }
 
     public Assignment accept(long assignmentId, String userId) {
-        return locked(showOfAssignment(assignmentId), lock::exclusive,
-                (show, now) -> engine.accept(show, assignmentId, userId, now));
+        return alone(showOfAssignment(assignmentId), (show, now) -> engine.accept(show, assignmentId, userId, now));
     }
 
     public Assignment decline(long assignmentId, String userId) {
-        return locked(showOfAssignment(assignmentId), lock::exclusive,
-                (show, now) -> engine.decline(show, assignmentId, userId, now));
+        return alone(showOfAssignment(assignmentId), (show, now) -> engine.decline(show, assignmentId, userId, now));
     }
 
     public Assignment cancel(long assignmentId, String userId) {
-        return locked(showOfAssignment(assignmentId), lock::exclusive,
-                (show, now) -> engine.cancel(show, assignmentId, userId, now));
+        return alone(showOfAssignment(assignmentId), (show, now) -> engine.cancel(show, assignmentId, userId, now));
     }
 
-    /** 마감이 지난 제안을 {@code limit}개까지 만료하고 다음 사람에게 넘긴다. 만료한 수를 돌려준다. */
+    /**
+     * 마감이 지난 제안을 {@code limit}개까지 만료하고 다음 사람에게 넘긴다. 만료한 수를 돌려준다.
+     *
+     * <p>스위퍼는 서버에 하나뿐이라 문을 지나지 않고, DB 잠금도 잠깐만 기다린다. 막힌 공연 하나를 기다리느라 다른 공연의 만료가 늦어지면
+     * 안 된다.
+     */
     public int expireOverdue(long showId, int limit) {
-        return locked(showId, lock::exclusive, (show, now) -> engine.expireOverdue(show, now, limit));
+        return locked(showId, lock::exclusiveBriefly, (show, now) -> engine.expireOverdue(show, now, limit));
+    }
+
+    private <T> T alone(long showId, BiFunction<Show, Instant, T> work) {
+        return gate.alone(showId, () -> locked(showId, lock::exclusive, work));
     }
 
     private <T> T locked(long showId, LongConsumer lockMode, BiFunction<Show, Instant, T> work) {

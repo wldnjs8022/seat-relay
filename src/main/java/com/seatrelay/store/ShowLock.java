@@ -1,5 +1,7 @@
 package com.seatrelay.store;
 
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -16,6 +18,8 @@ import org.springframework.util.Assert;
 @Component
 public class ShowLock {
 
+    private static final String LOCK_NOT_AVAILABLE = "55P03";
+
     private final JdbcClient jdbc;
 
     public ShowLock(JdbcClient jdbc) {
@@ -30,9 +34,23 @@ public class ShowLock {
         lock("SELECT pg_advisory_xact_lock(:showId)", showId);
     }
 
+    /** 배타로 걸되 잠깐만 기다린다. DB가 재는 시간이라, 기다리던 서버가 멈춰도 줄에서 빠진다. */
+    public void exclusiveBriefly(long showId) {
+        jdbc.sql("SET LOCAL lock_timeout = '300ms'").update();
+        exclusive(showId);
+    }
+
     private void lock(String sql, long showId) {
         // 트랜잭션 밖이면 문장이 끝나자마자 풀려서 아무것도 지키지 못한다.
         Assert.state(TransactionSynchronizationManager.isActualTransactionActive(), "a show lock needs a transaction");
-        jdbc.sql(sql).param("showId", showId).query((rs, row) -> 1).single();
+        try {
+            jdbc.sql(sql).param("showId", showId).query((rs, row) -> 1).single();
+        } catch (UncategorizedSQLException e) {
+            // 스프링은 PostgreSQL의 lock_timeout을 잠금 실패로 옮겨 주지 않는다. 그대로 두면 503이 아니라 500으로 답하게 된다.
+            if (LOCK_NOT_AVAILABLE.equals(e.getSQLException().getSQLState())) {
+                throw new CannotAcquireLockException("Gave up waiting for the lock of show " + showId, e);
+            }
+            throw e;
+        }
     }
 }

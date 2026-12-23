@@ -7,6 +7,10 @@ server:
 spring:
   application:
     name: seat-relay
+  threads:
+    virtual:
+      # 막힌 공연의 문 앞에서 기다리는 요청이 톰캣 스레드를 다 쥐지 않게 한다.
+      enabled: true
   datasource:
     url: jdbc:postgresql://localhost:5434/relay
     username: relay
@@ -17,8 +21,9 @@ spring:
       connection-timeout: 3000
       data-source-properties:
         # 살아 있지만 멈춘 서버가 공연 잠금을 쥐고 있지 못하게 한다. DB가 그 연결을 끊으면 잠금도 풀린다.
-        # 잠금을 기다리는 쪽은 그보다 오래 기다려야 남은 서버가 이어받는다.
-        options: -c idle_in_transaction_session_timeout=2s -c lock_timeout=5s
+        # 잠금을 기다리는 쪽(3초)은 멈춘 연결이 끊기는 것(2초)보다 오래 기다려야 이어받는다. 끊길 듯 말 듯 자꾸 멈추는
+        # 서버는 앞의 둘에 걸리지 않으므로 트랜잭션 하나의 길이(4초)도 묶는다.
+        options: -c idle_in_transaction_session_timeout=2s -c lock_timeout=3s -c transaction_timeout=4s
         # DB가 답하지 않을 때 영영 기다리지 않는다(초).
         connectTimeout: 3
         socketTimeout: 10

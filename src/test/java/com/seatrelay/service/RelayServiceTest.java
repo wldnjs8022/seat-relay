@@ -2,6 +2,7 @@ package com.seatrelay.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import com.seatrelay.IntegrationTest;
@@ -15,13 +16,23 @@ import com.seatrelay.store.JdbcRelayStore;
 import com.seatrelay.store.JdbcSnapshots;
 import com.seatrelay.store.ShowLock;
 import com.seatrelay.store.ShowStore;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -44,6 +55,8 @@ class RelayServiceTest {
     JdbcClient jdbc;
     @Autowired
     PlatformTransactionManager transactionManager;
+    @Autowired
+    DataSource dataSource;
 
     long showId;
 
@@ -126,6 +139,73 @@ class RelayServiceTest {
     }
 
     @Test
+    void aStuckShowDoesNotSlowDownTheOthers() {
+        long otherShow = shows.createSoldOut("다른 공연", Instant.now().plus(Duration.ofHours(1)), 1, 3);
+        try (ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<Waiting>> stuck = new ArrayList<>();
+            new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+                lock.exclusive(showId);
+                // 연결 풀(20개)보다 많은 사람이 막힌 공연에 몰린다.
+                for (int i = 0; i < 60; i++) {
+                    String userId = "person-" + i;
+                    stuck.add(requests.submit(() -> relay.join(showId, userId)));
+                }
+                awaitSomeoneWaitingForTheLock();
+
+                CompletableFuture.supplyAsync(() -> relay.join(otherShow, "kim"), requests)
+                        .orTimeout(1, TimeUnit.SECONDS).join();
+            });
+            assertThat(stuck).allSatisfy(join -> assertThat(join.get().status()).isEqualTo(WaitingStatus.WAITING));
+        }
+    }
+
+    @Test
+    void theSweeperDoesNotWaitForAStuckShow() {
+        long otherShow = shows.createSoldOut("다른 공연", Instant.now().plus(Duration.ofHours(1)), 1, 3);
+        Waiting stuck = relay.join(showId, "kim");
+        Waiting fine = relay.join(otherShow, "lee");
+        cancelFirstBuyer(0);
+        Assignment ticket = JdbcSnapshots.read(jdbc, otherShow).assignments().getFirst();
+        relay.cancel(ticket.id(), ticket.userId());
+        Instant deadline = store.findOpenOffer(fine.id()).orElseThrow().expiresAt();
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+            lock.exclusive(showId);
+            await().atMost(PATIENCE).until(() -> statusOf(fine) == WaitingStatus.LAPSED);
+            assertThat(statusOf(stuck)).isEqualTo(WaitingStatus.OFFERED);
+        });
+
+        assertThat(store.findWaiting(fine.id()).orElseThrow().endedAt()).isBefore(deadline.plusMillis(900));
+        await().atMost(PATIENCE).until(() -> statusOf(stuck) == WaitingStatus.LAPSED);
+    }
+
+    @Test
+    void aServerThatFreezesWithTheLockIsCutOffAndTheOthersCarryOn() throws Exception {
+        try (Connection frozen = dataSource.getConnection()) {
+            frozen.setAutoCommit(false);
+            try (Statement statement = frozen.createStatement()) {
+                statement.execute("SELECT pg_advisory_xact_lock(" + showId + ")");
+                statement.execute("UPDATE shows SET title = '멈춘 서버가 쓰던 것' WHERE id = " + showId);
+            }
+            // 여기서 멈춘다. 커밋도 하지 않고 연결도 끊지 않는다.
+
+            relay.join(showId, "kim");
+
+            assertThatThrownBy(frozen::commit).isInstanceOf(SQLException.class);
+        }
+        assertThat(shows.findWithDbTime(showId).orElseThrow().show().title()).isEqualTo("겨울 공연");
+    }
+
+    @Test
+    void waitingTooLongForTheLockIsAPessimisticLockingFailure() {
+        new TransactionTemplate(transactionManager).executeWithoutResult(holder -> {
+            lock.exclusive(showId);
+            assertThatThrownBy(() -> CompletableFuture.supplyAsync(() -> relay.expireOverdue(showId, 1)).get())
+                    .cause().isInstanceOf(PessimisticLockingFailureException.class);
+        });
+    }
+
+    @Test
     void aShowLockOutsideATransactionIsRefused() {
         assertThatIllegalStateException().isThrownBy(() -> lock.exclusive(showId));
     }
@@ -133,6 +213,11 @@ class RelayServiceTest {
     private Assignment cancelFirstBuyer(int seat) {
         Assignment ticket = snapshot().assignments().get(seat);
         return relay.cancel(ticket.id(), ticket.userId());
+    }
+
+    private WaitingStatus statusOf(Waiting waiting) {
+        // 바깥 트랜잭션의 연결이 아니라 새 연결로 읽는다.
+        return CompletableFuture.supplyAsync(() -> store.findWaiting(waiting.id()).orElseThrow().status()).join();
     }
 
     private void awaitSomeoneWaitingForTheLock() {

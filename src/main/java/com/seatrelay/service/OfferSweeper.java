@@ -3,6 +3,7 @@ package com.seatrelay.service;
 import com.seatrelay.store.ShowStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -36,6 +37,8 @@ public class OfferSweeper {
                 do {
                     expired = relay.expireOverdue(showId, BATCH);
                 } while (expired == BATCH);
+            } catch (PessimisticLockingFailureException e) {
+                log.info("Show {} is locked for too long; trying again on the next sweep", showId);
             } catch (RuntimeException e) {
                 // 한 공연의 실패가 다른 공연을 막지 않게 하고, 이 공연은 다음 차례에 다시 한다.
                 log.warn("Could not expire offers of show {}; trying again on the next sweep", showId, e);
