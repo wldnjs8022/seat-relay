@@ -8,6 +8,7 @@ import static org.awaitility.Awaitility.await;
 import com.seatrelay.IntegrationTest;
 import com.seatrelay.relay.Assignment;
 import com.seatrelay.relay.AssignmentStatus;
+import com.seatrelay.relay.Match;
 import com.seatrelay.relay.RelayException;
 import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.relay.RelaySnapshot;
@@ -31,11 +32,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -263,15 +266,35 @@ class RelayServiceTest {
         });
     }
 
+    /** 공연 잠금을 잊은 코드가 옛 상태를 읽고 그 위에 쓰려 한다. UPDATE마다 달린 조건이 남의 결과를 덮어쓰지 않고 실패하게 한다. */
     @Test
-    void anUpdateBasedOnAStaleReadFailsInsteadOfOverwriting() {
-        Waiting kim = join(showId, "kim");
+    void writingOnTopOfAStaleReadFailsInsteadOfOverwriting() {
+        Assignment ticket = snapshot().assignments().getFirst();
+        Waiting waiting = join(showId, "kim");
         cancelFirstBuyer(0);
+        Assignment offer = store.findOpenOffer(waiting.id()).orElseThrow();
+        long otherSeat = snapshot().seats().getLast().id();
+        Instant later = Instant.now().plusSeconds(60);
 
-        // 공연 잠금을 잊은 코드가 kim을 읽은 뒤에 제안이 온 셈이다.
-        assertThatIllegalStateException().isThrownBy(
-                () -> store.leaveLine(kim.id(), kim.status(), WaitingStatus.LEFT, Instant.now()));
+        assertRefused(now -> store.release(ticket, AssignmentStatus.CANCELLED, now));
+        assertRefused(now -> store.leaveLine(waiting.id(), waiting.status(), WaitingStatus.LEFT, now));
+
+        relay.decline(offer.id(), "kim");
+        assertRefused(now -> store.confirm(offer, now));
+        assertRefused(now -> store.release(offer, AssignmentStatus.EXPIRED, now));
+        assertRefused(now -> store.extend(offer, later));
+        assertRefused(now -> store.returnToLine(waiting.id()));
+        assertRefused(now -> store.offer(new Match(otherSeat, waiting), now, later));
+
+        relay.leave(waiting.id(), "kim");
+        assertRefused(now -> store.offer(new Match(offer.seatId(), waiting), now, later));
         assertPromisesKept();
+    }
+
+    private void assertRefused(Consumer<Instant> write) {
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
+                .executeWithoutResult(transaction -> write.accept(Instant.now())))
+                .isInstanceOfAny(IllegalStateException.class, EmptyResultDataAccessException.class);
     }
 
     @Test
