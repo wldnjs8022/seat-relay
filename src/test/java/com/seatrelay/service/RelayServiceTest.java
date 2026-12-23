@@ -23,6 +23,7 @@ import com.seatrelay.store.JdbcSnapshots;
 import com.seatrelay.store.ShowLock;
 import com.seatrelay.store.ShowStore;
 import com.zaxxer.hikari.HikariDataSource;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -39,6 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -48,6 +50,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -205,15 +208,22 @@ class RelayServiceTest {
     void theTimeLimitsFitTogether() throws Exception {
         Duration frozenIsCutOff = dbLimit("idle_in_transaction_session_timeout");
         Duration lockWait = dbLimit("lock_timeout");
-        Duration connectionWait = Duration.ofMillis(dataSource.unwrap(HikariDataSource.class).getConnectionTimeout());
-        Matcher proxy = Pattern.compile("proxy_read_timeout (\\d+)s;").matcher(Files.readString(Path.of("proxy.conf")));
-        assertThat(proxy.find()).isTrue();
+        HikariDataSource pool = dataSource.unwrap(HikariDataSource.class);
+        Duration connectionWait = Duration.ofMillis(pool.getConnectionTimeout());
+        Duration dbIsDead = Duration.ofSeconds(Long.parseLong(pool.getDataSourceProperties().getProperty("socketTimeout")));
+        Duration longestTransaction = dbLimit("transaction_timeout");
+        // 스위퍼의 간격은 테스트가 바꿔 쓰므로 파일에 적힌 대로 읽는다.
+        Duration sweepInterval = written("src/main/resources/application.yml", "sweep-interval: (\\w+)");
 
         assertThat(frozenIsCutOff).isPositive().isLessThan(lockWait).isLessThan(RelayService.PATIENCE);
-        assertThat(dbLimit("transaction_timeout")).isGreaterThan(lockWait);
-        // 나가기는 연결을 세 번 빌린다. 어느 공연인지 찾을 때, 고칠 때, 답에 적을 것을 읽을 때다.
+        assertThat(longestTransaction).isGreaterThan(lockWait).isLessThan(dbIsDead);
+        // 약속 P6의 5초. 트랜잭션 하나가 가장 오래 쥔 잠금이 풀리고, 그것을 기다리다 포기했던 스위퍼가 다시 온다.
+        assertThat(longestTransaction.plus(RelayService.SWEEPER_PATIENCE).plus(sweepInterval)).isLessThan(Duration.ofSeconds(5));
+        assertThat(Duration.ofMillis(pool.getValidationTimeout())).isLessThan(connectionWait);
+        // 연결은 많으면 세 번 빌린다. 나가기는 어느 공연인지 찾을 때, 고칠 때, 답에 적을 것을 읽을 때다.
         assertThat(RelayService.PATIENCE.plus(lockWait).plus(connectionWait.multipliedBy(3)))
-                .isLessThan(Duration.ofSeconds(Long.parseLong(proxy.group(1))));
+                .isLessThan(written("proxy.conf", "proxy_read_timeout (\\w+);"));
+        assertThat(RelayService.JOIN_PATIENCE).isEqualTo(RelayService.PATIENCE.plus(lockWait));
     }
 
     /** 공연이 막혀 있는 동안 온 요청은 문과 잠금을 차례로 기다린다. nginx가 기다리는 6초를 넘기면 멀쩡한 서버가 통째로 빠진다. */
@@ -233,6 +243,53 @@ class RelayServiceTest {
                 assertThat(Duration.between(sent, Instant.now())).isLessThan(Duration.ofSeconds(6));
             });
         }
+    }
+
+    /** 빈 좌석이 있을 때의 등록은 문과 잠금을 두 번 지난다. 두 번 다 끝까지 기다리면 nginx가 기다리는 6초를 넘긴다. */
+    @Test
+    void aJoinThatWaitsTwiceWaitsNoLongerThanOneThatWaitsOnce() {
+        // 처음에 3초를 썼으면 남은 1초의 반까지만 더 기다리고, 4초를 썼으면 더 기다리지 않는다. 문이 막혔을 때도 잠금이 막혔을 때도 그렇다.
+        List<CompletableFuture<Duration>> refused = Stream.of(3, 4).map(Duration::ofSeconds)
+                .flatMap(firstWait -> Stream.of(refusedAfter(firstWait, false), refusedAfter(firstWait, true))).toList();
+
+        assertThat(refused).allSatisfy(waited -> assertThat(waited.join()).isLessThan(Duration.ofSeconds(5)));
+    }
+
+    /**
+     * 빈 좌석이 있는 공연에 등록하고, 거절당할 때까지 걸린 시간을 돌려준다. 공유 잠금을 얻는 데 {@code firstWait}가 걸리고, 그것을 놓자마자
+     * 다른 서버가 배타 잠금을 가져가서 놓지 않는다. {@code gateIsBusy}면 그 틈에 문도 같은 서버의 취소가 차지한다.
+     */
+    private CompletableFuture<Duration> refusedAfter(Duration firstWait, boolean gateIsBusy) {
+        long show = shows.createSoldOut("빈 좌석이 있는 공연", Instant.now().plus(Duration.ofHours(1)), 1, 1);
+        Assignment ticket = JdbcSnapshots.read(jdbc, show).assignments().getFirst();
+        relay.cancel(ticket.id(), ticket.userId());
+        CompletableFuture<Duration> refused = new CompletableFuture<Duration>().orTimeout(PATIENCE.toSeconds(), TimeUnit.SECONDS);
+        RelayService server = new RelayService(store, shows, new ShowLock(jdbc) {
+            @Override
+            public void shared(long showId) {
+                LockSupport.parkNanos(firstWait.toNanos());
+                super.shared(showId);
+                Thread.startVirtualThread(() -> inOneTransaction(() -> {
+                    lock.exclusive(showId);
+                    refused.join();
+                }));
+                awaitSomeoneWaitingForTheLock(showId);
+            }
+        }, properties, transactionManager);
+        Instant sent = Instant.now();
+        Thread.startVirtualThread(() -> {
+            try {
+                assertThatThrownBy(() -> server.join(show, "kim", "kim-1")).isInstanceOf(PessimisticLockingFailureException.class);
+                refused.complete(Duration.between(sent, Instant.now()));
+            } catch (AssertionError e) {
+                refused.completeExceptionally(e);
+            }
+        });
+        if (gateIsBusy) {
+            CompletableFuture.delayedExecutor(firstWait.toMillis() - 1_000, TimeUnit.MILLISECONDS, Thread::startVirtualThread)
+                    .execute(() -> server.cancel(ticket.id(), ticket.userId()));
+        }
+        return refused;
     }
 
     @Test
@@ -445,11 +502,21 @@ class RelayServiceTest {
                 .param("name", name).query(Long.class).single());
     }
 
+    private static Duration written(String file, String setting) throws IOException {
+        Matcher written = Pattern.compile(setting).matcher(Files.readString(Path.of(file)));
+        assertThat(written.find()).as(setting).isTrue();
+        return DurationStyle.SIMPLE.parse(written.group(1));
+    }
+
     private Instant dbTime() {
         return shows.findWithDbTime(showId).orElseThrow().now();
     }
 
     private void awaitSomeoneWaitingForTheLock() {
+        awaitSomeoneWaitingForTheLock(showId);
+    }
+
+    private void awaitSomeoneWaitingForTheLock(long showId) {
         await().atMost(PATIENCE).until(() -> jdbc.sql("""
                         SELECT count(*) FROM pg_locks
                         WHERE locktype = 'advisory' AND NOT granted AND ((classid::bigint << 32) | objid::bigint) = :showId

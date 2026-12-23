@@ -33,6 +33,10 @@ public class RelayService {
 
     /** 문 앞에서 이만큼 기다려도 차례가 오지 않으면 503으로 답한다. 다른 제한 시간과 어떻게 맞물리는지는 application.yml에 있다. */
     static final Duration PATIENCE = Duration.ofSeconds(2);
+    /** 문과 잠금을 두 번 지나는 등록이 모두 합쳐 기다리는 시간. 한 번 지나는 요청이 가장 오래 기다릴 때(문 2초, 잠금 2초)와 같다. */
+    static final Duration JOIN_PATIENCE = Duration.ofSeconds(4);
+    /** 스위퍼가 공연 하나의 잠금을 기다리는 시간. */
+    static final Duration SWEEPER_PATIENCE = Duration.ofMillis(300);
     /** PostgreSQL이 lock_timeout이 지났다고 알리는 코드. */
     private static final String LOCK_NOT_AVAILABLE = "55P03";
 
@@ -55,10 +59,18 @@ public class RelayService {
     }
 
     public Waiting join(long showId, String userId, String requestId) {
+        long start = System.nanoTime();
         Optional<Waiting> joined = gate.together(showId,
                 () -> locked(showId, lock::shared, (show, now) -> engine.joinIfFull(show, userId, requestId, now)));
+        if (joined.isPresent()) {
+            return joined.get();
+        }
         // 줄에 세우는 것으로 끝나지 않으면 공유 잠금을 놓고 배타 잠금으로 처음부터 다시 한다. 쥔 채로 올리면 둘이 서로를 기다린다.
-        return joined.orElseGet(() -> alone(showId, (show, now) -> engine.join(show, userId, requestId, now)));
+        // 이번에는 처음에 쓰고 남은 시간만 기다린다. 문 앞에서 반, 잠금 앞에서 반이다.
+        long left = JOIN_PATIENCE.toNanos() - (System.nanoTime() - start);
+        Duration half = Duration.ofNanos(Math.max(0, left) / 2);
+        return gate.alone(showId, half, () -> locked(showId, id -> lock.exclusive(id, half),
+                (show, now) -> engine.join(show, userId, requestId, now)));
     }
 
     public Waiting leave(long waitingId, String userId) {
@@ -84,7 +96,8 @@ public class RelayService {
      * 안 된다.
      */
     public int expireOverdue(long showId, int limit) {
-        return locked(showId, lock::exclusiveBriefly, (show, now) -> engine.expireOverdue(show, now, limit));
+        return locked(showId, id -> lock.exclusive(id, SWEEPER_PATIENCE),
+                (show, now) -> engine.expireOverdue(show, now, limit));
     }
 
     private <T> T alone(long showId, BiFunction<Show, Instant, T> work) {

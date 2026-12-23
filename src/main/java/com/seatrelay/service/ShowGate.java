@@ -11,8 +11,8 @@ import org.springframework.dao.CannotAcquireLockException;
  * 공연 잠금 앞에서 서버마다 먼저 세우는 줄. DB 잠금과 같은 규칙이다. 배타는 혼자, 공유는 {@value #WIDTH}까지 함께 들어간다.
  *
  * <p>약속을 지키는 것은 DB 잠금이고, 문은 DB에서 잠금을 기다리는 연결의 수를 줄일 뿐이다. 문이 없으면 한 공연에 몰린 요청이 저마다
- * 연결을 쥐고 기다려서 둘이 나빠진다. 연결 풀이 바닥나 다른 공연까지 느려진다. 그리고 그 서버가 멈추면, 줄 서 있던 연결이 차례로 잠금을
- * 받았다가 하나씩 끊길 때까지 남은 서버가 기다린다.
+ * 연결을 쥐고 기다려서 둘이 나빠진다. 연결 풀이 바닥나 다른 공연까지 느려진다. 그리고 그 서버가 멈추면 남은 서버가 더 오래 기다린다.
+ * DB가 잠금을 쥔 연결을 끊어도, 줄 서 있던 연결 하나가 그 잠금을 받아 끊길 때까지 또 쥔다.
  */
 final class ShowGate {
 
@@ -31,16 +31,21 @@ final class ShowGate {
     }
 
     <T> T alone(long showId, Supplier<T> work) {
-        return enter(showId, WIDTH, work);
+        return alone(showId, patience, work);
+    }
+
+    /** 차례를 {@code patience}까지만 기다린다. 0이면 지금 문이 비어 있을 때만 들어간다. */
+    <T> T alone(long showId, Duration patience, Supplier<T> work) {
+        return enter(showId, WIDTH, patience, work);
     }
 
     <T> T together(long showId, Supplier<T> work) {
-        return enter(showId, 1, work);
+        return enter(showId, 1, patience, work);
     }
 
-    private <T> T enter(long showId, int width, Supplier<T> work) {
+    private <T> T enter(long showId, int width, Duration patience, Supplier<T> work) {
         Semaphore gate = gates[(int) Math.floorMod(showId, (long) GATES)];
-        if (!acquire(gate, width)) {
+        if (!acquire(gate, width, patience)) {
             throw new CannotAcquireLockException("Show " + showId + " is busy; waited " + patience + " at the gate");
         }
         try {
@@ -50,7 +55,7 @@ final class ShowGate {
         }
     }
 
-    private boolean acquire(Semaphore gate, int width) {
+    private static boolean acquire(Semaphore gate, int width, Duration patience) {
         try {
             return gate.tryAcquire(width, patience.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {

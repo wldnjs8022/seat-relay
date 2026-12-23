@@ -1,5 +1,6 @@
 package com.seatrelay.store;
 
+import java.time.Duration;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -30,9 +31,13 @@ public class ShowLock {
         lock("SELECT pg_advisory_xact_lock(:showId)", showId);
     }
 
-    /** 배타로 걸되 잠깐만 기다린다. DB가 재는 시간이라, 기다리던 서버가 멈춰도 줄에서 빠진다. */
-    public void exclusiveBriefly(long showId) {
-        jdbc.sql("SET LOCAL lock_timeout = '300ms'").update();
+    /**
+     * 배타로 걸되 {@code patience}까지만 기다린다. 0이면 잠금이 지금 비어 있을 때만 얻는다. DB가 재는 시간이라, 기다리던 서버가 멈춰도
+     * 줄에서 빠진다.
+     */
+    public void exclusive(long showId, Duration patience) {
+        // PostgreSQL에서 0은 끝없이 기다리라는 뜻이다.
+        jdbc.sql("SET LOCAL lock_timeout = " + Math.max(1, patience.toMillis())).update();
         exclusive(showId);
     }
 
