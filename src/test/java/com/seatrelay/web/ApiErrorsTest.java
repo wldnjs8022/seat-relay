@@ -12,6 +12,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -22,7 +23,8 @@ class ApiErrorsTest {
         return List.of(
                 new CannotAcquireLockException("the show lock is taken"),
                 new CannotCreateTransactionException("no connection", new SQLTransientConnectionException("pool is empty")),
-                new DataAccessResourceFailureException("the connection broke"));
+                new DataAccessResourceFailureException("the connection broke"),
+                new TransactionSystemException("could not roll back on a broken connection"));
     }
 
     @ParameterizedTest
