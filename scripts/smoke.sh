@@ -27,11 +27,13 @@ lee=$(call lee POST "/shows/$show/waitings" | jq .waitingId)
 expect "같은 등록을 다시 보냈을 때 kim의 순번" "$kim" "$(call kim POST "/shows/$show/waitings" | jq .waitingId)"
 
 ticket=$(call nobody GET "/shows/$show" | jq '.seats[0].assignmentId')
-call buyer-A1 POST "/assignments/$ticket/cancel" > /dev/null
+# 이 취소를 받은 서버가 제안을 만든다. 어느 서버인지는 답의 헤더에 적혀 있다.
+maker=$(curl --fail-with-body -sS -o /dev/null -D - -X POST -H "X-User-Id: buyer-A1" "$api/assignments/$ticket/cancel" |
+  tr -d '\r' | awk 'tolower($1) == "x-served-by:" { print $2 }')
 expect "취소표를 제안받은 첫 사람의 상태" OFFERED "$(call kim GET "/waitings/$kim" | jq -r .status)"
 
-echo "app-1을 죽인다"
-docker compose kill app-1 > /dev/null 2>&1
+echo "제안을 만든 $maker을(를) 죽인다"
+docker compose kill "$maker" > /dev/null 2>&1
 
 # kim은 답하지 않는다. 제안을 만든 서버가 죽었어도 남은 서버가 마감을 보고 lee에게 넘긴다.
 for _ in $(seq 60); do
@@ -47,5 +49,5 @@ call lee POST "/assignments/$offer/accept" > /dev/null
 expect "같은 수락을 다시 보냈을 때의 답" CONFIRMED "$(call lee POST "/assignments/$offer/accept" | jq -r .status)"
 expect "A1의 주인" lee "$(call nobody GET "/shows/$show" | jq -r '.seats[0].userId')"
 
-docker compose up -d --wait app-1 > /dev/null 2>&1
+docker compose up -d --wait "$maker" > /dev/null 2>&1
 echo "통과"
