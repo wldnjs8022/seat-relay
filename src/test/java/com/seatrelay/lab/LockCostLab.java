@@ -98,7 +98,7 @@ class LockCostLab {
     @Test
     void howLongABacklogOfExpiredOffersTakes() throws Exception {
         List<Backlog> backlogs = new ArrayList<>();
-        for (int offers : new int[] {100, 1_000, 5_000}) {
+        for (int offers : new int[] {100, 1_000, 5_000, 10_000}) {
             try (LabDatabase db = new LabDatabase("backlog_" + offers, 2)) {
                 backlogs.add(clear(db, offers));
                 System.out.println(backlogs.getLast());
