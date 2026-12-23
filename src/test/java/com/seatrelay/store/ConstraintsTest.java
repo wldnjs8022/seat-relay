@@ -14,7 +14,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 공연 잠금을 잊거나 규칙을 잘못 고친 코드가 와도 DB가 마지막에 막는지 본다. 규칙을 거치지 않고 표에 바로 쓴다. */
+/** 공연 잠금을 잊거나 규칙을 잘못 고친 코드가 와도 DB가 마지막에 막는지 본다. 규칙을 거치지 않고 테이블에 바로 쓴다. */
 @IntegrationTest
 class ConstraintsTest {
 
@@ -73,6 +73,18 @@ class ConstraintsTest {
         assertRefused("expired_after_deadline", () -> update("""
                 UPDATE assignments SET status = 'EXPIRED', ended_at = expires_at - interval '1 microsecond' WHERE id = :id
                 """, toKim));
+    }
+
+    @Test
+    void everyStatusComesWithItsTimes() {
+        assertRefused("offer_has_deadline", () -> update("UPDATE assignments SET expires_at = NULL WHERE id = :id", toKim));
+        assertRefused("confirmed_has_confirmed_at", () ->
+                update("UPDATE assignments SET status = 'CONFIRMED' WHERE id = :id", toKim));
+        assertRefused("confirmed_has_confirmed_at", () ->
+                update("UPDATE assignments SET confirmed_at = now() WHERE id = :id", toKim));
+        assertRefused("over_has_ended_at", () -> update("UPDATE assignments SET status = 'DECLINED' WHERE id = :id", toKim));
+        assertRefused("over_has_ended_at", () -> update("UPDATE assignments SET ended_at = now() WHERE id = :id", toKim));
+        assertRefused("over_has_ended_at", () -> update("UPDATE waitings SET status = 'LEFT' WHERE id = :id", lee));
     }
 
     @Test

@@ -1,4 +1,4 @@
--- 취소표 릴레이의 표와 제약. 상태의 뜻과 전이는 docs/design.md에 있다.
+-- 취소표 릴레이의 테이블과 제약. 상태의 뜻과 전이는 docs/design.md에 있다.
 -- 번호는 모두 IDENTITY(CACHE 1)다. waitings.id는 순번이라서 캐시를 늘리면 안 된다. 연결마다 번호를 미리 받아 두면 늦게 온
 -- 사람이 앞 번호를 받는다.
 
@@ -34,7 +34,7 @@ CREATE TABLE waitings (
     -- id만의 B-tree는 두지 않는다. 있으면 PostgreSQL이 줄의 맨 앞을 찾을 때 통계에 따라 그쪽을 골라서, 모든 공연의 끝난 대기를 처음부터
     -- 훑는다.
     PRIMARY KEY (show_id, id),
-    CHECK ((status IN ('WAITING', 'OFFERED')) = (ended_at IS NULL))
+    CONSTRAINT over_has_ended_at CHECK ((status IN ('WAITING', 'OFFERED')) = (ended_at IS NULL))
 );
 
 -- 한 사람은 한 공연에 살아 있는 대기를 하나만 가진다.
@@ -71,9 +71,10 @@ CREATE TABLE assignments (
     FOREIGN KEY (show_id, seat_id) REFERENCES seats (show_id, id),
     FOREIGN KEY (show_id, waiting_id) REFERENCES waitings (show_id, id),
     -- 처음 예매한 표에는 제안이 없다. 제안에는 늘 마감이 있다.
-    CHECK ((waiting_id IS NULL) = (offered_at IS NULL) AND (waiting_id IS NULL) = (expires_at IS NULL)),
-    CHECK ((status IN ('CONFIRMED', 'CANCELLED')) = (confirmed_at IS NOT NULL)),
-    CHECK ((status IN ('OFFERED', 'CONFIRMED')) = (ended_at IS NULL)),
+    CONSTRAINT offer_has_deadline
+        CHECK ((waiting_id IS NULL) = (offered_at IS NULL) AND (waiting_id IS NULL) = (expires_at IS NULL)),
+    CONSTRAINT confirmed_has_confirmed_at CHECK ((status IN ('CONFIRMED', 'CANCELLED')) = (confirmed_at IS NOT NULL)),
+    CONSTRAINT over_has_ended_at CHECK ((status IN ('OFFERED', 'CONFIRMED')) = (ended_at IS NULL)),
     -- 마감 전의 수락만 받고, 만료는 마감 뒤에만 한다.
     CONSTRAINT accepted_in_time CHECK (confirmed_at < expires_at),
     CONSTRAINT expired_after_deadline CHECK (status <> 'EXPIRED' OR ended_at >= expires_at)
@@ -83,7 +84,7 @@ CREATE TABLE assignments (
 CREATE UNIQUE INDEX assignments_one_live_per_seat ON assignments (seat_id) WHERE status IN ('OFFERED', 'CONFIRMED');
 -- 한 사람이 받아 둔 제안은 하나뿐이다.
 CREATE UNIQUE INDEX assignments_one_open_offer_per_waiting ON assignments (waiting_id) WHERE status = 'OFFERED';
--- 같은 좌석을 같은 대기에게 두 번 제안하지 않는다. 좌석이 앞이어야 다음 사람을 고르는 쿼리가 빈 좌석마다 표를 다 훑지 않는다.
+-- 같은 좌석을 같은 대기에게 두 번 제안하지 않는다. 좌석이 앞이어야 다음 사람을 고르는 쿼리가 빈 좌석마다 테이블을 다 훑지 않는다.
 CREATE UNIQUE INDEX assignments_never_same_seat_twice ON assignments (seat_id, waiting_id);
 -- 스위퍼가 마감이 지난 제안을 찾는다.
 CREATE INDEX assignments_deadline ON assignments (expires_at) WHERE status = 'OFFERED';
