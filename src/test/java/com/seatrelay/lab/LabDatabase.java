@@ -16,6 +16,11 @@ final class LabDatabase implements AutoCloseable {
     private static final PostgreSQLContainer SERVER = new PostgreSQLContainer(TestcontainersConfiguration.POSTGRES_IMAGE)
             .withCommand("postgres", "-c", "fsync=off", "-c", "log_line_prefix=%d %x ", "-c", "max_connections=200");
 
+    static {
+        // 생성자에서 켜면 나란히 시작한 실험 둘이 저마다 컨테이너를 켜려 든다.
+        SERVER.start();
+    }
+
     /** 판을 차리고 끝난 뒤 표를 읽는 데 쓴다. */
     final JdbcClient jdbc;
     /** 시험받는 서비스가 쓴다. 가끔 멈추게 했다면 이쪽만 멈춘다. */
@@ -35,7 +40,6 @@ final class LabDatabase implements AutoCloseable {
     /** @param stutter 서비스가 SQL 하나를 보내기 전에 멈출 확률({@link StutteringDataSource}) */
     LabDatabase(String name, int connections, double stutter) {
         this.name = name;
-        SERVER.start();
         url = SERVER.getJdbcUrl().replaceFirst("/[^/?]+(\\?.*)?$", "/" + name + "$1");
         user = SERVER.getUsername();
         password = SERVER.getPassword();
