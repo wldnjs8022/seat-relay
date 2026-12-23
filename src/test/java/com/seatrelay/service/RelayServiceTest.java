@@ -22,6 +22,9 @@ import com.seatrelay.store.JdbcRelayStore;
 import com.seatrelay.store.JdbcSnapshots;
 import com.seatrelay.store.ShowLock;
 import com.seatrelay.store.ShowStore;
+import com.zaxxer.hikari.HikariDataSource;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -38,6 +41,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -195,7 +200,22 @@ class RelayServiceTest {
         }
     }
 
-    /** 문과 잠금을 차례로 기다린 시간을 더해도 nginx가 기다리는 6초(proxy.conf)를 넘기면 안 된다. 넘기면 멀쩡한 서버가 통째로 빠진다. */
+    /** 제한 시간은 세 파일(RelayService, application.yml, proxy.conf)에 흩어져 있어도 서로 맞물려야 한다. 까닭은 docs/design.md 6절에 있다. */
+    @Test
+    void theTimeLimitsFitTogether() throws Exception {
+        Duration frozenIsCutOff = dbLimit("idle_in_transaction_session_timeout");
+        Duration lockWait = dbLimit("lock_timeout");
+        Duration connectionWait = Duration.ofMillis(dataSource.unwrap(HikariDataSource.class).getConnectionTimeout());
+        Matcher proxy = Pattern.compile("proxy_read_timeout (\\d+)s;").matcher(Files.readString(Path.of("proxy.conf")));
+        assertThat(proxy.find()).isTrue();
+
+        assertThat(frozenIsCutOff).isPositive().isLessThan(lockWait).isLessThan(RelayService.PATIENCE);
+        assertThat(dbLimit("transaction_timeout")).isGreaterThan(lockWait);
+        assertThat(RelayService.PATIENCE.plus(connectionWait).plus(lockWait))
+                .isLessThan(Duration.ofSeconds(Long.parseLong(proxy.group(1))));
+    }
+
+    /** 공연이 막혀 있는 동안 온 요청은 문과 잠금을 차례로 기다린다. nginx가 기다리는 6초를 넘기면 멀쩡한 서버가 통째로 빠진다. */
     @Test
     void requestsToAStuckShowAreRefusedBeforeTheProxyGivesUp() {
         Assignment ticket = snapshot().assignments().getFirst();
@@ -416,6 +436,12 @@ class RelayServiceTest {
     private WaitingStatus statusOf(Waiting waiting) {
         // 바깥 트랜잭션의 연결이 아니라 새 연결로 읽는다.
         return CompletableFuture.supplyAsync(() -> store.findWaiting(waiting.id()).orElseThrow().status()).join();
+    }
+
+    /** DB가 실제로 쓰고 있는 제한 시간. */
+    private Duration dbLimit(String name) {
+        return Duration.ofMillis(jdbc.sql("SELECT setting::bigint FROM pg_settings WHERE name = :name")
+                .param("name", name).query(Long.class).single());
     }
 
     private Instant dbTime() {

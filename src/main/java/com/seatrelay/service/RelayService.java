@@ -32,7 +32,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class RelayService {
 
     /** 문 앞에서 이만큼 기다려도 차례가 오지 않으면 503으로 답한다. 다른 제한 시간과 어떻게 맞물리는지는 application.yml에 있다. */
-    private static final Duration PATIENCE = Duration.ofSeconds(2);
+    static final Duration PATIENCE = Duration.ofSeconds(2);
     /** PostgreSQL이 lock_timeout이 지났다고 알리는 코드. */
     private static final String LOCK_NOT_AVAILABLE = "55P03";
 
