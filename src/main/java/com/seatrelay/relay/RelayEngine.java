@@ -12,19 +12,22 @@ import java.util.Optional;
  * <p>부르는 쪽은 그 공연의 배타 잠금을 쥐고, 잠근 뒤에 읽은 시각을 {@code now}로 넘긴다. 그래서 여기에는 시계도 잠금도 없고,
  * 한 공연의 일은 한 번에 하나씩 일어난다고 믿어도 된다. {@link #joinIfFull}만 공유 잠금으로 부른다.
  *
- * <p>좌석을 비우거나 줄을 바꾸는 일은 모두 {@link #offerEmptySeats}로 끝난다. 그래서 커밋된 순간마다 "받을 사람이 있는데 비어 있는
- * 좌석"이 없다. 서버가 죽었다 살아나도 따로 복구할 것이 없는 까닭이다.
+ * <p>새 짝이 생길 수 있는 일(좌석이 비거나, 빈 좌석이 있을 때 줄에 서거나 돌아오는 일)은 모두 {@link #offerEmptySeats}로 끝난다.
+ * 수락과 줄에서 빠지는 일은 짝을 만들지 않고, {@link #joinIfFull}은 빈 좌석이 없을 때만 세운다. 그래서 제안할 시간이 남아 있는
+ * 동안에는 커밋된 순간마다 "받을 사람이 있는데 비어 있는 좌석"이 없다. 서버가 죽었다 살아나도 따로 복구할 것이 없는 까닭이다.
  *
- * <p>마감이 지난 제안은 {@link #expireOverdue}가 아직 지나가지 않았어도 만료된 것으로 다룬다. 결과가 스위퍼가 언제 도는지에
- * 따라 달라지면 안 된다. 다만 {@link #OUTAGE}가 더 지나서야 발견한 제안에는 시간을 새로 준다.
+ * <p>마감이 지난 제안에는 {@link #expireOverdue}가 아직 지나가지 않았어도 답할 수 없다. 답이 받아들여지는지가 스위퍼가 언제 도는지에
+ * 따라 달라지면 안 된다. 좌석은 만료 처리가 끝나야 비므로, 그 사이에 다른 좌석이 나오면 누가 어느 좌석을 받는지는 달라질 수 있다.
+ * {@link #OUTAGE}가 더 지나서야 발견한 제안에는 시간을 새로 준다.
  */
 public final class RelayEngine {
 
     /**
-     * 서버가 하나라도 살아 있으면 마감이 지난 제안은 3초 안에 끝난다(약속 P6). 이만큼 지나도록 아무도 끝내지 않았다면 서버가 모두 멈춰
-     * 있었던 것이다. 답할 수 없었던 사람을 답하지 않은 사람으로 치지 않는다.
+     * 서버가 하나라도 살아 있으면 마감이 지난 제안은 5초 안에 끝난다(약속 P6). 이만큼 지나도록 아무도 끝내지 않았으면 서버나 DB가 멈춰
+     * 있었던 것으로 본다. 답할 수 없었던 사람을 답하지 않은 사람으로 치지 않는다. 한 공연의 제안 수천 개가 한꺼번에 마감돼 밀릴 때도 뒤쪽은
+     * 여기에 걸린다.
      */
-    static final Duration OUTAGE = Duration.ofSeconds(10);
+    public static final Duration OUTAGE = Duration.ofSeconds(10);
 
     private final RelayStore store;
     private final OfferWindow window;
@@ -32,6 +35,9 @@ public final class RelayEngine {
 
     /** @param maxOffers 한 번 줄을 서서 받을 수 있는 제안의 수 */
     public RelayEngine(RelayStore store, OfferWindow window, int maxOffers) {
+        if (maxOffers < 1) {
+            throw new IllegalArgumentException("maxOffers must be at least 1: " + maxOffers);
+        }
         this.store = store;
         this.window = window;
         this.maxOffers = maxOffers;

@@ -72,7 +72,7 @@ class CrashLab {
     private static final String KILL_BOTH = "kill both";
 
     /** 살아 있는 서버가 하나라도 있으면, 마감이 지난 제안은 이 안에 다음 사람에게 넘어가야 한다(P6). */
-    private static final long HAND_OVER_MILLIS = 3000;
+    private static final long HAND_OVER_MILLIS = 5000;
 
     private static final int QUIET_SHOWS = 20;
     private static final Duration QUIET_WINDOW = Duration.ofSeconds(4);

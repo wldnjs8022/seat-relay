@@ -133,6 +133,9 @@ class ApiTest {
         assertThat(postJoin(showId, "kim", "1".repeat(65))).hasStatus(400);
         assertThat(post("/api/shows", null, """
                 {"title": "", "rows": 0, "seatsPerRow": 2, "closesInMinutes": 60}""")).hasStatus(400);
+        assertThat(post("/api/shows", null, """
+                {"title": "PostgreSQL은 \\u0000을 담지 못한다", "rows": 1, "seatsPerRow": 2, "closesInMinutes": 60}"""))
+                .hasStatus(400);
         assertThat(post("/api/shows", null, "{")).hasStatus(400);
     }
 

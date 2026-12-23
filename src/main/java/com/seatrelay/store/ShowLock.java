@@ -46,7 +46,8 @@ public class ShowLock {
         try {
             jdbc.sql(sql).param("showId", showId).query((rs, row) -> 1).single();
         } catch (UncategorizedSQLException e) {
-            // 스프링은 PostgreSQL의 lock_timeout을 잠금 실패로 옮겨 주지 않는다. 그대로 두면 503이 아니라 500으로 답하게 된다.
+            // 스프링의 기본 번역기는 PostgreSQL의 코드표를 보지 않아서 lock_timeout을 잠금 실패로 옮겨 주지 않는다. 그대로 두면 503이
+            // 아니라 500으로 답하게 된다.
             if (LOCK_NOT_AVAILABLE.equals(e.getSQLException().getSQLState())) {
                 throw new CannotAcquireLockException("Gave up waiting for the lock of show " + showId, e);
             }

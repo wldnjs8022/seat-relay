@@ -11,6 +11,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.Duration;
 import java.time.Instant;
@@ -29,8 +30,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/shows")
 class ShowController {
 
-    record NewShow(@NotBlank @Size(max = 60) String title, @Min(1) @Max(26) int rows, @Min(1) @Max(40) int seatsPerRow,
-            @Min(1) @Max(7 * 24 * 60) int closesInMinutes) {
+    record NewShow(@NotBlank @Size(max = 60) @Pattern(regexp = "\\P{Cntrl}*") String title, @Min(1) @Max(26) int rows,
+            @Min(1) @Max(40) int seatsPerRow, @Min(1) @Max(7 * 24 * 60) int closesInMinutes) {
     }
 
     private final ShowStore shows;
@@ -51,7 +52,7 @@ class ShowController {
     Show create(@Valid @RequestBody NewShow request) {
         Instant closeAt = Instant.now().plus(Duration.ofMinutes(request.closesInMinutes()));
         long showId = shows.createSoldOut(request.title(), closeAt, request.rows(), request.seatsPerRow());
-        return board(showId).show();
+        return shows.findWithDbTime(showId).orElseThrow().show();
     }
 
     @GetMapping("/{showId}")

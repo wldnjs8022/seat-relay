@@ -1,5 +1,5 @@
 // 화면은 규칙을 모른다. 1초마다 현황을 읽어 그리고, 버튼은 API를 부르기만 한다.
-// 자동 시연도 여기 있는 봇이 같은 API를 부르는 것이다. 서버에는 시연용 코드가 없다.
+// 자동 시연도 여기 있는 봇이 같은 API를 부르는 것이다. 서버는 봇과 사람을 가르지 않는다.
 
 const POLL_MS = 1000;
 const SILENT_AFTER_MS = 5000;
@@ -162,8 +162,10 @@ function renderOffers(offered) {
     const row = el('li', {}, el('b', { textContent: item.label }), el('span', { className: 'who', textContent: item.userId }),
       el('time', { className: 'num' }), answer('수락', 'accept'), answer('거절', 'decline'));
     row.dataset.offeredAt = item.offeredAt;
-    row.dataset.expiresAt = item.expiresAt;
     return row;
+  }, (row, item) => {
+    // 서버가 모두 멈췄다 살아나면 같은 제안의 마감이 미뤄진다.
+    if (!isNothing(item)) row.dataset.expiresAt = item.expiresAt;
   });
 }
 
@@ -200,7 +202,7 @@ function renderMoves(moves) {
   });
 }
 
-const HOLDER_STATES = { OFFERED: '답을 기다리는 중', CONFIRMED: '지금 주인', DECLINED: '거절', EXPIRED: '시간 초과', CANCELLED: '취소' };
+const HOLDER_STATES = { OFFERED: '제안 중', CONFIRMED: '지금 주인', DECLINED: '거절', EXPIRED: '시간 초과', CANCELLED: '취소' };
 
 function renderHolders(holders) {
   $('relay-title').replaceChildren(el('b', { textContent: state.seat.label }), ` 좌석을 거쳐 간 사람 ${holders.length}명`);
@@ -227,7 +229,7 @@ function renderMe() {
   const { me, place, board } = state;
   const ticket = place?.status === 'SEATED' && board.seats.find(seat => seat.waitingId === place.waitingId && seat.state === 'TAKEN');
   const status = place?.status === 'SEATED' && !ticket ? 'LEFT' : place?.status ?? 'NONE';
-  const key = [board.show.id, status, place?.ahead, place?.offer?.assignmentId, ticket?.id].join();
+  const key = [board.show.id, status, place?.ahead, place?.offer?.assignmentId, place?.offer?.expiresAt, ticket?.id].join();
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   box.classList.toggle('my-turn', status === 'OFFERED');
@@ -318,11 +320,14 @@ function toast(text) {
   toastTimer = setTimeout(() => $('toast').classList.remove('shown'), 3200);
 }
 
-async function act(work) {
+/** @param repeatable 답을 못 듣고 다시 눌러도 한 번만 처리되는 일인가 */
+async function act(work, repeatable = true) {
   try {
     await work();
   } catch (error) {
-    toast(error.name === 'TimeoutError' ? '서버가 답하지 않습니다. 다시 눌러도 두 번 처리되지 않습니다.' : error.message);
+    toast(error.name !== 'TimeoutError' ? error.message : repeatable
+      ? '서버가 답하지 않습니다. 다시 눌러도 두 번 처리되지 않습니다.'
+      : '서버가 답하지 않습니다. 현황을 보고 다시 눌러 주세요.');
   }
   poll();
 }
@@ -343,8 +348,8 @@ async function cancelSomeone(seats) {
   await cancelTicket(seat.assignmentId, seat.userId);
 }
 
-$('cancel-one').onclick = () => act(() => cancelSomeone(state.board.seats));
-$('join-ten').onclick = () => act(() => Promise.all(Array.from({ length: 10 }, () => joinLine(someone()))));
+$('cancel-one').onclick = () => act(() => cancelSomeone(state.board.seats), false);
+$('join-ten').onclick = () => act(() => Promise.all(Array.from({ length: 10 }, () => joinLine(someone()))), false);
 $('auto').onclick = () => {
   state.auto = !state.auto;
   $('auto').setAttribute('aria-pressed', state.auto);
@@ -414,8 +419,8 @@ async function createShow() {
   await loadShows(show.id);
 }
 
-$('create').onclick = () => act(createShow);
-$('shows').onchange = event => event.target.value === 'new' ? act(createShow) : openShow(Number(event.target.value));
+$('create').onclick = () => act(createShow, false);
+$('shows').onchange = event => event.target.value === 'new' ? act(createShow, false) : openShow(Number(event.target.value));
 document.addEventListener('visibilitychange', () => document.hidden || poll());
 
 loadShows(Number(location.hash.slice(1))).catch(() => toast('서버에 닿지 않습니다. 켜져 있는지 확인해 주세요.'));

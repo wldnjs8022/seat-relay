@@ -64,7 +64,7 @@ public final class RelayPromises {
 
     /**
      * 답할 시간을 새로 받은 제안. 마감을 10초 넘게 지나서야 발견하면 만료하지 않고 마감을 미루므로 {@link #late}로는 보이지 않는다. 답할 시간이
-     * {@code window}로 고정이고 서버가 하나라도 살아 있었다면 비어 있어야 한다.
+     * {@code window}로 고정이고 서버가 하나라도 살아 있었고 밀린 제안이 수천 개가 아니었다면 비어 있어야 한다.
      */
     public static List<String> prolonged(RelaySnapshot snapshot, Duration window) {
         return snapshot.assignments().stream()

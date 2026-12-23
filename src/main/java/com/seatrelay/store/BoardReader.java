@@ -10,14 +10,8 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-/**
- * 화면이 보여 줄 현황을 읽는다. 잠그지 않는다.
- *
- * <p>여러 문장으로 읽으므로 한 스냅숏(REPEATABLE READ)에서 읽는다. 그러지 않으면 문장 사이에 일어난 배정 때문에 "빈 좌석과 받을
- * 사람이 함께 있는" 있을 수 없는 모습이 보일 수 있다.
- */
+/** 화면이 보여 줄 현황을 읽는다. 잠그지 않는다. */
 @Repository
-@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class BoardReader {
 
     private static final int LINE_SHOWN = 30;
@@ -67,6 +61,11 @@ public class BoardReader {
         return jdbc.sql("SELECT * FROM shows ORDER BY id DESC LIMIT 50").query(ShowStore::show).list();
     }
 
+    /**
+     * 공연 하나의 현황. 여러 문장으로 읽으므로 한 스냅숏(REPEATABLE READ)에서 읽는다. 그러지 않으면 문장 사이에 일어난 배정 때문에 "빈
+     * 좌석과 받을 사람이 함께 있는" 있을 수 없는 모습이 보일 수 있다.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Optional<Board> board(long showId) {
         return shows.findWithDbTime(showId).map(at -> new Board(at.show(), at.now(), seats(showId), line(showId),
                 waitingCount(showId), moves(showId)));

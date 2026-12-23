@@ -1,6 +1,7 @@
 package com.seatrelay.service;
 
 import com.seatrelay.relay.OfferWindow;
+import com.seatrelay.relay.RelayEngine;
 import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -13,4 +14,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties("relay")
 public record RelayProperties(OfferWindow offerWindow, int maxOffers, Duration sweepInterval) {
+
+    public RelayProperties {
+        // 마감을 OUTAGE만큼 넘겨 찾은 제안에는 시간을 새로 준다. 스위퍼가 그보다 뜸하게 돌면 어떤 제안도 끝나지 않는다.
+        if (sweepInterval.multipliedBy(2).compareTo(RelayEngine.OUTAGE) > 0) {
+            throw new IllegalArgumentException(
+                    "relay.sweep-interval must be at most half of " + RelayEngine.OUTAGE + ": " + sweepInterval);
+        }
+    }
 }

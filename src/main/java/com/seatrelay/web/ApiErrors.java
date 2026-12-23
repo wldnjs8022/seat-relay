@@ -15,7 +15,10 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
-/** 오류는 모두 RFC 9457 모양으로 답한다. 규칙이 거절한 것에는 화면이 가를 수 있게 {@code code}를 붙인다. */
+/**
+ * 규칙이 거절한 것, 잘못된 요청, 잠시 뒤 다시 보내야 하는 것은 RFC 9457 모양으로 답한다. 규칙이 거절한 것에는 화면이 가를 수 있게
+ * {@code code}를 붙인다. 예상하지 못한 오류(500)는 스프링 부트의 기본 모양 그대로다.
+ */
 @RestControllerAdvice
 class ApiErrors extends ResponseEntityExceptionHandler {
 
@@ -34,8 +37,8 @@ class ApiErrors extends ResponseEntityExceptionHandler {
     }
 
     /**
-     * 공연 잠금이나 DB 연결을 제때 얻지 못했거나, 하던 중에 연결이 끊겼다. 끊긴 때에 따라 됐는지 안 됐는지 모를 수도 있지만, 어느 요청이든
-     * 다시 보내도 결과가 같으므로 다시 보내라고 답한다.
+     * 공연 잠금이나 DB 연결을 제때 얻지 못했거나, 하던 중에 연결이 끊겼다. 끊긴 때에 따라 됐는지 안 됐는지 모를 수도 있지만, 시연용 공연
+     * 만들기만 빼면 다시 보내도 결과가 같으므로 다시 보내라고 답한다.
      *
      * <p>이 서버가 잠깐 멈춘 사이 DB가 연결을 끊었으면 TransactionSystemException이 온다. 끊긴 연결에는 롤백도 할 수 없어서, 스프링이
      * 처음 난 예외를 롤백이 실패했다는 예외로 바꾼다.
