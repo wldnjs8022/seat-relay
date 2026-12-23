@@ -1,0 +1,28 @@
+# 노트북에서 docker compose up -d db 로 띄운 PostgreSQL에 붙는 로컬 개발용 기본값이다.
+server:
+  port: 8090
+  # 로컬 시연용 서버라서 이 컴퓨터 안에서만 접속할 수 있게 한다. compose는 컨테이너 안에서만 0.0.0.0으로 바꾼다.
+  address: 127.0.0.1
+
+spring:
+  application:
+    name: seat-relay
+  datasource:
+    url: jdbc:postgresql://localhost:5434/relay
+    username: relay
+    password: relay
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+relay:
+  # 한 사람에게 답할 시간. min(max(남은 시간 / rounds, min), max)이다. rounds가 1이면 늘 max다.
+  offer-window:
+    min: 1m
+    max: 5m
+    rounds: 6
+  # 마감이 지난 제안을 찾아 도는 간격. 앞 차례가 끝나고 이만큼 쉰 뒤 다시 돈다.
+  sweep-interval: 500ms
