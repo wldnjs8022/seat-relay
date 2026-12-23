@@ -2,7 +2,8 @@
 // 자동 시연도 여기 있는 봇이 같은 API를 부르는 것이다. 서버는 봇과 사람을 가르지 않는다.
 
 const POLL_MS = 1000;
-const SILENT_AFTER = 10; // 답이 이만큼 오도록 한 번도 답하지 않은 서버는 꺼진 것으로 표시한다.
+// 답이 이만큼 오도록 한 번도 답하지 않은 서버는 꺼진 것으로 표시한다. 요청은 아무 서버로나 가므로 적게 잡으면 멀쩡한 서버도 꺼져 보인다.
+const SILENT_AFTER = 14;
 const OFFERS_SHOWN = 5;
 const LINE_SHOWN = 10;
 const COUNTED = 1000; // 서버는 줄 선 사람을 여기까지만 센다(BoardReader).
