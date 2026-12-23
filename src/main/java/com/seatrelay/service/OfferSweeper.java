@@ -31,18 +31,25 @@ public class OfferSweeper {
 
     @Scheduled(fixedDelayString = "${relay.sweep-interval}")
     public void sweep() {
-        for (long showId : shows.findIdsWithOverdueOffers()) {
-            try {
-                int handled;
-                do {
-                    handled = relay.expireOverdue(showId, BATCH);
-                } while (handled == BATCH);
-            } catch (PessimisticLockingFailureException e) {
-                log.info("Show {} is locked for too long; trying again on the next sweep", showId);
-            } catch (RuntimeException e) {
-                // 한 공연의 실패가 다른 공연을 막지 않게 하고, 이 공연은 다음 차례에 다시 한다.
-                log.warn("Could not expire offers of show {}; trying again on the next sweep", showId, e);
+        boolean more;
+        do {
+            more = false;
+            // 공연마다 한 번씩만 하고 다음 공연으로 간다. 수천 개가 밀린 공연 하나를 다 끝낼 때까지 다른 공연이 기다리면 안 된다.
+            for (long showId : shows.findIdsWithOverdueOffers()) {
+                more |= expireSome(showId) == BATCH;
             }
+        } while (more);
+    }
+
+    private int expireSome(long showId) {
+        try {
+            return relay.expireOverdue(showId, BATCH);
+        } catch (PessimisticLockingFailureException e) {
+            log.info("Show {} is locked for too long; trying again on the next sweep", showId);
+        } catch (RuntimeException e) {
+            // 한 공연의 실패가 다른 공연을 막지 않게 하고, 이 공연은 다음 차례에 다시 한다.
+            log.warn("Could not expire offers of show {}; trying again on the next sweep", showId, e);
         }
+        return 0;
     }
 }

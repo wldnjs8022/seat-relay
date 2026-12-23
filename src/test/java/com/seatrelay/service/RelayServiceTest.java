@@ -23,6 +23,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -30,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -204,6 +206,21 @@ class RelayServiceTest {
     }
 
     @Test
+    void aShowWithManyOverdueOffersDoesNotKeepTheOthersWaiting() {
+        long crowded = shows.createSoldOut("한꺼번에 밀린 공연", Instant.now().plus(Duration.ofHours(1)), 1, 150);
+        // 두 공연의 모든 제안이 방금 마감됐다. 먼저 마감된 쪽이 밀린 공연이다.
+        new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+            offerEverySeatUntil(crowded, "2 seconds");
+            offerEverySeatUntil(showId, "1 second");
+        });
+        await().atMost(PATIENCE).until(() -> Stream.of(crowded, showId).allMatch(id -> jdbc.sql(
+                "SELECT NOT EXISTS (SELECT 1 FROM assignments WHERE show_id = :id AND status = 'OFFERED')")
+                .param("id", id).query(Boolean.class).single()));
+
+        assertThat(lastExpired(showId)).isBefore(lastExpired(crowded));
+    }
+
+    @Test
     void aServerThatFreezesWithTheLockIsCutOffAndTheOthersCarryOn() throws Exception {
         try (Connection frozen = dataSource.getConnection()) {
             frozen.setAutoCommit(false);
@@ -260,6 +277,28 @@ class RelayServiceTest {
     @Test
     void aShowLockOutsideATransactionIsRefused() {
         assertThatIllegalStateException().isThrownBy(() -> lock.exclusive(showId));
+    }
+
+    /** 모든 좌석이 취소돼 한 사람씩 제안받았고, {@code ago} 전에 마감이 지났다. 뒤에 기다리는 사람은 없다. */
+    private void offerEverySeatUntil(long showId, String ago) {
+        jdbc.sql("UPDATE assignments SET status = 'CANCELLED', ended_at = now() WHERE show_id = :id")
+                .param("id", showId).update();
+        jdbc.sql("""
+                        INSERT INTO waitings (show_id, user_id, status, offers, joined_at)
+                        SELECT show_id, 'late-' || id, 'OFFERED', 1, now() - interval '1 minute' FROM seats WHERE show_id = :id
+                        """).param("id", showId).update();
+        jdbc.sql("""
+                        INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
+                        SELECT s.show_id, s.id, w.id, w.user_id, 'OFFERED', w.joined_at, now() - :ago::interval
+                        FROM seats s JOIN waitings w ON w.show_id = s.show_id AND w.user_id = 'late-' || s.id
+                        WHERE s.show_id = :id
+                        """).param("id", showId).param("ago", ago).update();
+    }
+
+    private Instant lastExpired(long showId) {
+        return JdbcSnapshots.read(jdbc, showId).assignments().stream()
+                .filter(assignment -> assignment.status() == AssignmentStatus.EXPIRED).map(Assignment::endedAt)
+                .max(Comparator.naturalOrder()).orElseThrow();
     }
 
     private Waiting join(long showId, String userId) {

@@ -83,12 +83,13 @@ class LockCostLab {
         assertThat(costs.getLast().gaveUp()).isZero();
     }
 
-    private record Backlog(int offers, int handedOver, int extended, int turns, long longestTurn, long total) {
+    private record Backlog(int offers, int handedOver, int extended, int turns, long longestTurn, long total, Long neighbour) {
     }
 
     /**
      * 한 공연의 제안 수천 개가 같은 때에 마감되면 스위퍼는 50개씩 나눠 넘긴다. 한 번에 공연 잠금을 얼마나 쥐는지, 다 넘기는 데 얼마나
-     * 걸리는지 잰다. 10초를 넘기면 뒤쪽은 서버가 모두 멈췄던 것으로 보고 시간을 새로 주게 되므로 그 수도 센다.
+     * 걸리는지 잰다. 10초를 넘기면 뒤쪽은 서버가 모두 멈췄던 것으로 보고 시간을 새로 주게 되므로 그 수도 센다. 바로 뒤에 제안 하나가 마감된 다른
+     * 공연도 두고, 그 하나가 얼마나 기다리는지 본다.
      */
     @Test
     void howLongABacklogOfExpiredOffersTakes() throws Exception {
@@ -100,33 +101,22 @@ class LockCostLab {
             }
         }
         StringBuilder csv = new StringBuilder("한꺼번에 마감된 제안,다음 사람에게 넘긴 제안,시간을 새로 준 제안,나눠서 한 횟수,"
-                + "공연 잠금을 가장 오래 쥔 시간(ms),다 넘기기까지(ms)\n");
-        backlogs.forEach(backlog -> csv.append("%d,%d,%d,%d,%d,%d%n".formatted(backlog.offers(), backlog.handedOver(),
-                backlog.extended(), backlog.turns(), backlog.longestTurn(), backlog.total())));
+                + "공연 잠금을 가장 오래 쥔 시간(ms),다 넘기기까지(ms),그동안 다른 공연의 제안 하나를 넘기기까지(ms)\n");
+        backlogs.forEach(backlog -> csv.append("%d,%d,%d,%d,%d,%d,%d%n".formatted(backlog.offers(), backlog.handedOver(),
+                backlog.extended(), backlog.turns(), backlog.longestTurn(), backlog.total(), backlog.neighbour())));
         System.out.println(csv);
         Files.writeString(Path.of("docs/results/backlog.csv"), csv);
         assertThat(backlogs.get(1).handedOver()).isEqualTo(1_000);
-        assertThat(backlogs).allSatisfy(backlog -> assertThat(backlog.longestTurn()).isLessThan(1_000));
+        assertThat(backlogs).allSatisfy(backlog -> {
+            assertThat(backlog.longestTurn()).isLessThan(1_000);
+            assertThat(backlog.neighbour()).isLessThan(2_000);
+        });
     }
 
-    /** 제안 {@code offers}개가 방금 마감됐고 그 뒤에 같은 수의 사람이 기다리는 공연. 스위퍼 하나가 한 바퀴 돈다. */
+    /** 제안 {@code offers}개가 방금 마감됐고 그 뒤에 같은 수의 사람이 기다리는 공연 하나, 하나만 그런 공연 하나. 스위퍼 하나가 한 바퀴 돈다. */
     private static Backlog clear(LabDatabase db, int offers) {
-        long showId = db.jdbc.sql("""
-                        INSERT INTO shows (title, offers_close_at) VALUES ('backlog', now() + interval '1 day') RETURNING id
-                        """).query(Long.class).single();
-        db.jdbc.sql("INSERT INTO seats (show_id, label) SELECT :id, 'S' || n FROM generate_series(1, :offers) n ORDER BY n")
-                .param("id", showId).param("offers", offers).update();
-        db.jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, status, joined_at)
-                        SELECT :id, 'person-' || n, CASE WHEN n <= :offers THEN 'OFFERED' ELSE 'WAITING' END, now()
-                        FROM generate_series(1, 2 * :offers) n ORDER BY n
-                        """).param("id", showId).param("offers", offers).update();
-        db.jdbc.sql("""
-                        INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
-                        SELECT :id, s.id, w.id, w.user_id, 'OFFERED', now() - interval '1 minute', clock_timestamp()
-                        FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM seats) s
-                        JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS n FROM waitings) w USING (n)
-                        """).param("id", showId).update();
+        long crowded = everyOfferJustExpired(db, offers);
+        long neighbour = everyOfferJustExpired(db, 1);
         db.jdbc.sql("ANALYZE").update();
 
         List<Long> turns = new ArrayList<>();
@@ -145,12 +135,35 @@ class LockCostLab {
         sweeper.sweep();
         long total = (System.nanoTime() - started) / 1_000_000;
         return db.jdbc.sql("""
-                        SELECT count(*) FILTER (WHERE waiting_id > :offers) AS handed_over,
-                               count(*) FILTER (WHERE waiting_id <= :offers AND status = 'OFFERED') AS extended
+                        SELECT count(*) FILTER (WHERE show_id = :crowded AND user_id LIKE 'next-%') AS handed_over,
+                               count(*) FILTER (WHERE show_id = :crowded AND user_id LIKE 'late-%' AND status = 'OFFERED') AS extended,
+                               max(extract(epoch FROM ended_at - expires_at) * 1000) FILTER (WHERE show_id = :neighbour) AS neighbour
                         FROM assignments
-                        """).param("offers", offers)
+                        """).param("crowded", crowded).param("neighbour", neighbour)
                 .query((rs, row) -> new Backlog(offers, rs.getInt("handed_over"), rs.getInt("extended"), turns.size(),
-                        turns.stream().max(Long::compare).orElseThrow(), total)).single();
+                        turns.stream().max(Long::compare).orElseThrow(), total,
+                        rs.getObject("neighbour") == null ? null : rs.getLong("neighbour"))).single();
+    }
+
+    private static long everyOfferJustExpired(LabDatabase db, int offers) {
+        long showId = db.jdbc.sql("""
+                        INSERT INTO shows (title, offers_close_at) VALUES ('backlog', now() + interval '1 day') RETURNING id
+                        """).query(Long.class).single();
+        db.jdbc.sql("INSERT INTO seats (show_id, label) SELECT :id, 'S' || n FROM generate_series(1, :offers) n ORDER BY n")
+                .param("id", showId).param("offers", offers).update();
+        db.jdbc.sql("""
+                        INSERT INTO waitings (show_id, user_id, status, joined_at)
+                        SELECT :id, CASE WHEN n <= :offers THEN 'late-' ELSE 'next-' END || n,
+                               CASE WHEN n <= :offers THEN 'OFFERED' ELSE 'WAITING' END, now()
+                        FROM generate_series(1, 2 * :offers) n ORDER BY n
+                        """).param("id", showId).param("offers", offers).update();
+        db.jdbc.sql("""
+                        INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
+                        SELECT :id, s.id, w.id, w.user_id, 'OFFERED', now() - interval '1 minute', clock_timestamp()
+                        FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM seats WHERE show_id = :id) s
+                        JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS n FROM waitings WHERE show_id = :id) w USING (n)
+                        """).param("id", showId).update();
+        return showId;
     }
 
     private static Cost measure(String name, LabDatabase db, ShowLock lock) throws Exception {
