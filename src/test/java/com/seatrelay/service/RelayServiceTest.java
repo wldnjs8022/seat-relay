@@ -226,6 +226,17 @@ class RelayServiceTest {
     }
 
     @Test
+    void anUpdateBasedOnAStaleReadFailsInsteadOfOverwriting() {
+        Waiting kim = join(showId, "kim");
+        cancelFirstBuyer(0);
+
+        // 공연 잠금을 잊은 코드가 kim을 읽은 뒤에 제안이 온 셈이다.
+        assertThatIllegalStateException().isThrownBy(
+                () -> store.leaveLine(kim.id(), kim.status(), WaitingStatus.LEFT, Instant.now()));
+        assertPromisesKept();
+    }
+
+    @Test
     void aShowLockOutsideATransactionIsRefused() {
         assertThatIllegalStateException().isThrownBy(() -> lock.exclusive(showId));
     }

@@ -57,6 +57,6 @@ public interface RelayStore {
     /** 제안을 거절한 사람을 원래 순번으로 돌려보낸다. */
     void returnToLine(long waitingId);
 
-    /** 줄에서 뺀다. */
-    void leaveLine(long waitingId, WaitingStatus endedAs, Instant now);
+    /** {@code from}이던 대기를 줄에서 뺀다. */
+    void leaveLine(long waitingId, WaitingStatus from, WaitingStatus endedAs, Instant now);
 }

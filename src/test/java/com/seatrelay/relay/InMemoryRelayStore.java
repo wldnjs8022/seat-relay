@@ -179,7 +179,7 @@ public class InMemoryRelayStore implements RelayStore {
     }
 
     @Override
-    public void leaveLine(long waitingId, WaitingStatus endedAs, Instant now) {
+    public void leaveLine(long waitingId, WaitingStatus from, WaitingStatus endedAs, Instant now) {
         line.remove(waitingId);
         put(waitings.get(waitingId), endedAs, now);
     }

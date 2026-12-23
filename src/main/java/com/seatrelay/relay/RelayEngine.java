@@ -100,14 +100,14 @@ public final class RelayEngine {
     public Waiting leave(Show show, long waitingId, String userId, Instant now) {
         Waiting waiting = waiting(show, waitingId, userId);
         switch (waiting.status()) {
-            case WAITING -> store.leaveLine(waitingId, WaitingStatus.LEFT, now);
+            case WAITING -> store.leaveLine(waitingId, WaitingStatus.WAITING, WaitingStatus.LEFT, now);
             case OFFERED -> {
                 Assignment offer = forgiveOutage(show, store.findOpenOffer(waitingId).orElseThrow(), now);
                 if (isOverdue(offer, now)) {
                     expire(offer, now);
                 } else {
                     store.release(offer, AssignmentStatus.DECLINED, now);
-                    store.leaveLine(waitingId, WaitingStatus.LEFT, now);
+                    store.leaveLine(waitingId, WaitingStatus.OFFERED, WaitingStatus.LEFT, now);
                 }
                 offerEmptySeats(show, now);
             }
@@ -144,7 +144,7 @@ public final class RelayEngine {
                 if (waiting(show, offer.waitingId(), userId).offers() < maxOffers) {
                     store.returnToLine(offer.waitingId());
                 } else {
-                    store.leaveLine(offer.waitingId(), WaitingStatus.LEFT, now);
+                    store.leaveLine(offer.waitingId(), WaitingStatus.OFFERED, WaitingStatus.LEFT, now);
                 }
                 offerEmptySeats(show, now);
             }
@@ -190,7 +190,7 @@ public final class RelayEngine {
 
     private void expire(Assignment offer, Instant now) {
         store.release(offer, AssignmentStatus.EXPIRED, now);
-        store.leaveLine(offer.waitingId(), WaitingStatus.LAPSED, now);
+        store.leaveLine(offer.waitingId(), WaitingStatus.OFFERED, WaitingStatus.LAPSED, now);
     }
 
     /** 빈 좌석과 받을 수 있는 맨 앞 사람을 짝지어 제안한다. 더 지을 짝이 없을 때까지 되풀이한다. */

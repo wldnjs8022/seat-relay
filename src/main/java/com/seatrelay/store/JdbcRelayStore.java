@@ -206,7 +206,7 @@ public class JdbcRelayStore implements RelayStore {
                         """)
                 .param("id", offer.id())
                 .param("now", utc(now)));
-        leaveLine(offer.waitingId(), WaitingStatus.SEATED, now);
+        leaveLine(offer.waitingId(), WaitingStatus.OFFERED, WaitingStatus.SEATED, now);
     }
 
     @Override
@@ -231,12 +231,10 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     @Override
-    public void leaveLine(long waitingId, WaitingStatus endedAs, Instant now) {
-        changeOne(jdbc.sql("""
-                        UPDATE waitings SET status = :endedAs, ended_at = :now
-                        WHERE id = :id AND status IN ('WAITING', 'OFFERED')
-                        """)
+    public void leaveLine(long waitingId, WaitingStatus from, WaitingStatus endedAs, Instant now) {
+        changeOne(jdbc.sql("UPDATE waitings SET status = :endedAs, ended_at = :now WHERE id = :id AND status = :from")
                 .param("id", waitingId)
+                .param("from", from.name())
                 .param("endedAs", endedAs.name())
                 .param("now", utc(now)));
     }
