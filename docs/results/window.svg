@@ -7,7 +7,7 @@ text{font-family:system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic","
 .l{font-size:13px}.b{font-size:13px;font-weight:600}
 </style>
 <rect width="760" height="470" rx="10" fill="#ffffff"/>
-<text class="t" x="22" y="32">남은 시간의 절반을 주면 좌석을 더 비우지 않고도 늦는 사람이 준다</text>
+<text class="t" x="22" y="32">남은 시간의 절반을 주면 좌석을 거의 더 비우지 않고도 늦는 사람이 준다</text>
 <text class="s" x="22" y="53">답할 시간을 바꿔 가며 돌린 시뮬레이션. 열두 상황의 평균이고, 왼쪽 아래로 갈수록 좋다</text>
 <g transform="translate(22,74)"><circle cx="5" cy="-4" r="5" fill="#f47230"/><text class="l" x="16" y="0">고정 시간</text><circle cx="97" cy="-4" r="5" fill="#257de0"/><text class="l" x="108" y="0">남은 시간의 절반 (2분부터 정해 둔 최대까지)</text></g>
 <line x1="66" x2="732" y1="412.0" y2="412.0" stroke="#bdbdbd"/>
