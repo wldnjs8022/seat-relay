@@ -61,7 +61,7 @@ async function poll() {
     if (showId && !document.hidden) {
       const [board, place, holders] = await Promise.all([
         api('GET', `/api/shows/${showId}`),
-        state.me?.waitingId ? api('GET', `/api/waitings/${state.me.waitingId}`, { as: state.me.userId }) : null,
+        myPlace(state.me),
         state.seat ? api('GET', `/api/shows/${showId}/seats/${state.seat.id}/holders`) : null,
       ]);
       if (showId === state.showId) {
@@ -78,6 +78,18 @@ async function poll() {
   renderServers();
   clearTimeout(polling);
   polling = setTimeout(poll, POLL_MS);
+}
+
+async function myPlace(me) {
+  if (!me?.waitingId) return null;
+  try {
+    return await api('GET', `/api/waitings/${me.waitingId}`, { as: me.userId });
+  } catch (error) {
+    if (error.code !== 'NOT_FOUND') throw error;
+    // DB를 새로 만들면 브라우저가 기억하던 대기가 없다. 줄을 서지 않은 것으로 본다.
+    me.waitingId = null;
+    return null;
+  }
 }
 
 const now = () => Date.now() + state.skew;
@@ -175,10 +187,11 @@ function renderPeople({ line, waitingCount }) {
   const items = line.slice(0, LINE_SHOWN);
   if (waitingCount > items.length) items.push(nothing(`그 뒤로 ${waitingCount - items.length}명`));
   if (!waitingCount) items.push(nothing('기다리는 사람이 없습니다.'));
-  renderList($('line'), items, item => isNothing(item) ? item.nothing : item.waitingId,
+  const mine = item => item.waitingId === state.me?.waitingId;
+  renderList($('line'), items, item => isNothing(item) ? item.nothing : [item.waitingId, mine(item)].join(),
     item => isNothing(item) ? el('li', { className: 'nothing', textContent: item.nothing })
       : el('li', {}, el('b', { className: 'num' }), item.userId,
-        ...(item.waitingId === state.me?.waitingId ? [el('em', { textContent: '나' })] : [])),
+        ...(mine(item) ? [el('em', { textContent: '나' })] : [])),
     (row, item) => {
       if (!isNothing(item)) row.firstChild.textContent = `${items.indexOf(item) + 1}번째`;
     });
