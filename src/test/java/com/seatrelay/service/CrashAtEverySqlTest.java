@@ -57,7 +57,7 @@ class CrashAtEverySqlTest {
     private static final OfferWindow LONG = window(Duration.ofMinutes(10));
     private static final OfferWindow SHORT = window(Duration.ofMillis(1));
 
-    /** 멈춘 서버의 연결을 DB가 끊는 데 걸리는 시간. 진짜 서버는 2초다. */
+    /** 멈춘 서버의 연결을 DB가 끊는 데 걸리는 시간. 진짜 서버는 1.5초다. */
     private static final String IDLE_TIMEOUT = "200ms";
     private static final Duration FREEZE = Duration.ofMillis(500);
 

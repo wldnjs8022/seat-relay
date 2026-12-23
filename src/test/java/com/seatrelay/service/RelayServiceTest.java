@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -97,7 +98,7 @@ class RelayServiceTest {
     @Test
     void allocationWaitsForAJoinThatHasItsNumberButHasNotCommitted() {
         // kim은 번호를 받았지만 아직 커밋하지 않았다. 이때 배정이 끼어들면 아무도 없는 줄 알거나 뒷사람에게 준다.
-        CompletableFuture<Assignment> cancelling = new TransactionTemplate(transactionManager).execute(transaction -> {
+        CompletableFuture<Assignment> cancelling = inOneTransaction(() -> {
             lock.shared(showId);
             store.joinLine(showId, "kim", "kim-1", Instant.now());
             CompletableFuture<Assignment> started = CompletableFuture.supplyAsync(() -> cancelFirstBuyer(0));
@@ -120,7 +121,7 @@ class RelayServiceTest {
         cancelFirstBuyer(0);
         Assignment offer = store.findOpenOffer(kim.id()).orElseThrow();
 
-        CompletableFuture<Assignment> accepting = new TransactionTemplate(transactionManager).execute(transaction -> {
+        CompletableFuture<Assignment> accepting = inOneTransaction(() -> {
             lock.exclusive(showId);
             CompletableFuture<Assignment> started = CompletableFuture.supplyAsync(() -> relay.accept(offer.id(), "kim"));
             awaitSomeoneWaitingForTheLock();
@@ -136,7 +137,7 @@ class RelayServiceTest {
 
     @Test
     void joinsDoNotWaitForEachOther() {
-        new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+        inOneTransaction(() -> {
             lock.shared(showId);
             Waiting kim = store.joinLine(showId, "kim", "kim-1", Instant.now());
 
@@ -150,7 +151,7 @@ class RelayServiceTest {
 
     @Test
     void pressingJoinTwiceAtOnceGivesOnePlace() {
-        CompletableFuture<Waiting> second = new TransactionTemplate(transactionManager).execute(transaction -> {
+        CompletableFuture<Waiting> second = inOneTransaction(() -> {
             lock.shared(showId);
             store.joinLine(showId, "kim", "kim-1", Instant.now());
             // 두 번째 요청은 첫 번째가 커밋할 때까지 유니크 인덱스에서 기다린다.
@@ -172,7 +173,7 @@ class RelayServiceTest {
         long otherShow = shows.createSoldOut("다른 공연", Instant.now().plus(Duration.ofHours(1)), 1, 3);
         try (ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<Waiting>> stuck = new ArrayList<>();
-            new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+            inOneTransaction(() -> {
                 lock.exclusive(showId);
                 // 연결 풀(20개)보다 많은 사람이 막힌 공연에 몰린다.
                 for (int i = 0; i < 60; i++) {
@@ -198,7 +199,7 @@ class RelayServiceTest {
         relay.cancel(ticket.id(), ticket.userId());
         Instant deadline = store.findOpenOffer(fine.id()).orElseThrow().expiresAt();
 
-        new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+        inOneTransaction(() -> {
             lock.exclusive(showId);
             await().atMost(PATIENCE).until(() -> statusOf(fine) == WaitingStatus.LAPSED);
             assertThat(statusOf(stuck)).isEqualTo(WaitingStatus.OFFERED);
@@ -212,7 +213,7 @@ class RelayServiceTest {
     void aShowWithManyOverdueOffersDoesNotKeepTheOthersWaiting() {
         long crowded = shows.createSoldOut("한꺼번에 밀린 공연", Instant.now().plus(Duration.ofHours(1)), 1, 150);
         // 두 공연의 모든 제안이 방금 마감됐다. 먼저 마감된 쪽이 밀린 공연이다.
-        new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+        inOneTransaction(() -> {
             offerEverySeatUntil(crowded, "2 seconds");
             offerEverySeatUntil(showId, "1 second");
         });
@@ -242,7 +243,7 @@ class RelayServiceTest {
 
     @Test
     void waitingTooLongForTheLockIsAPessimisticLockingFailure() {
-        new TransactionTemplate(transactionManager).executeWithoutResult(holder -> {
+        inOneTransaction(() -> {
             lock.exclusive(showId);
             assertThatThrownBy(() -> CompletableFuture.supplyAsync(() -> relay.expireOverdue(showId, 1)).get())
                     .cause().isInstanceOf(PessimisticLockingFailureException.class);
@@ -258,7 +259,7 @@ class RelayServiceTest {
                 super.shared(showId);
             }
         }, properties, transactionManager);
-        new TransactionTemplate(transactionManager).executeWithoutResult(firstPress -> {
+        inOneTransaction(() -> {
             lock.shared(showId);
             store.joinLine(showId, "kim", "kim-1", Instant.now());
             assertThatThrownBy(() -> CompletableFuture.supplyAsync(() -> impatient.join(showId, "kim", "kim-2")).get())
@@ -322,6 +323,22 @@ class RelayServiceTest {
         return JdbcSnapshots.read(jdbc, showId).assignments().stream()
                 .filter(assignment -> assignment.status() == AssignmentStatus.EXPIRED).map(Assignment::endedAt)
                 .max(Comparator.naturalOrder()).orElseThrow();
+    }
+
+    private void inOneTransaction(Runnable work) {
+        inOneTransaction(() -> {
+            work.run();
+            return null;
+        });
+    }
+
+    /** 공연 잠금을 오래 쥐고 있어도 DB가 멈춘 서버로 보고 끊지 않게 제한 시간을 끈다. */
+    private <T> T inOneTransaction(Supplier<T> work) {
+        return new TransactionTemplate(transactionManager).execute(transaction -> {
+            jdbc.sql("SET LOCAL idle_in_transaction_session_timeout = 0").update();
+            jdbc.sql("SET LOCAL transaction_timeout = 0").update();
+            return work.get();
+        });
     }
 
     private Waiting join(long showId, String userId) {

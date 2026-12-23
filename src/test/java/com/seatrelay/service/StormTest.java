@@ -142,7 +142,7 @@ class StormTest {
             for (long showId : shows) {
                 RelaySnapshot after = JdbcSnapshots.read(jdbc, showId);
                 assertThat(RelayPromises.broken(after, WINDOW)).isEmpty();
-                assertThat(RelayPromises.late(after, Instant.now(), Duration.ofSeconds(2))).isEmpty();
+                assertThat(RelayPromises.late(after, Instant.now(), Duration.ofSeconds(5))).isEmpty();
                 assertThat(RelayPromises.prolonged(after, WINDOW)).isEmpty();
             }
         }

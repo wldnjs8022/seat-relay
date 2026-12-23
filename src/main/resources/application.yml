@@ -17,13 +17,15 @@ spring:
     password: relay
     hikari:
       maximum-pool-size: 20
-      # 빈 연결을 이만큼(밀리초) 기다려도 없으면 503으로 답한다.
-      connection-timeout: 3000
+      # 빈 연결을 이만큼(밀리초) 기다려도 없으면 503으로 답한다. 막힌 요청 하나는 문(2초, RelayService), 연결(1.5초), 공연
+      # 잠금(2초)을 차례로 기다린다. 더한 5.5초가 nginx가 기다리는 6초(proxy.conf)보다 짧아야 한다. 길면 공연 하나가 막혔을 뿐인데
+      # nginx가 멀쩡한 서버들을 죽은 것으로 보고, 다른 공연의 요청까지 돌려보낸다.
+      connection-timeout: 1500
       data-source-properties:
         # 살아 있지만 멈춘 서버가 공연 잠금을 쥐고 있지 못하게 한다. DB가 그 연결을 끊으면 잠금도 풀린다.
-        # 잠금을 기다리는 쪽(3초)은 멈춘 연결이 끊기는 것(2초)보다 오래 기다려야 이어받는다. 끊길 듯 말 듯 자꾸 멈추는
+        # 잠금을 기다리는 쪽(2초)은 멈춘 연결이 끊기는 것(1.5초)보다 오래 기다려야 이어받는다. 끊길 듯 말 듯 자꾸 멈추는
         # 서버는 앞의 둘에 걸리지 않으므로 트랜잭션 하나의 길이(4초)도 묶는다.
-        options: -c idle_in_transaction_session_timeout=2s -c lock_timeout=3s -c transaction_timeout=4s
+        options: -c idle_in_transaction_session_timeout=1500ms -c lock_timeout=2s -c transaction_timeout=4s
         # DB가 답하지 않을 때 영영 기다리지 않는다(초).
         connectTimeout: 3
         socketTimeout: 10
