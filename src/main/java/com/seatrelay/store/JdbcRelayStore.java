@@ -114,19 +114,24 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     /**
-     * 줄의 앞사람부터 보면서 받을 수 있는 좌석을 찾는다. 빈 좌석마다 줄을 앞에서부터 훑으면 뜻은 같지만, 앞에서 3만 명이 빠져나간 줄에
-     * 좌석 300개가 비었을 때 2초가 걸렸다. 첫 EXISTS는 빈 좌석이 없을 때 줄을 끝까지 훑지 않게 한다.
+     * 줄의 앞사람부터 보면서 받을 수 있는 가장 오래 빈 좌석을 찾는다. 빈 좌석마다 줄을 앞에서부터 훑으면 뜻은 같지만, 앞에서 3만 명이 빠져나간
+     * 줄에 좌석 300개가 비었을 때 2초가 걸렸다. 마지막 EXISTS는 빈 좌석이 없을 때 줄을 끝까지 훑지 않게 한다.
      */
     @Override
     public Optional<Match> nextMatch(long showId) {
         return jdbc.sql("""
-                        SELECT s.id AS seat_id, w.*
+                        SELECT seat.id AS seat_id, w.*
                         FROM waitings w
-                        JOIN seats s ON s.show_id = w.show_id AND s.empty_since IS NOT NULL
+                        CROSS JOIN LATERAL (
+                            SELECT s.id FROM seats s
+                            WHERE s.show_id = w.show_id AND s.empty_since IS NOT NULL
+                              AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.seat_id = s.id AND a.waiting_id = w.id)
+                            ORDER BY s.empty_since, s.id
+                            LIMIT 1
+                        ) seat
                         WHERE w.show_id = :showId AND w.status = 'WAITING'
                           AND EXISTS (SELECT 1 FROM seats WHERE show_id = :showId AND empty_since IS NOT NULL)
-                          AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.waiting_id = w.id AND a.seat_id = s.id)
-                        ORDER BY w.id, s.empty_since, s.id
+                        ORDER BY w.id
                         LIMIT 1
                         """)
                 .param("showId", showId)

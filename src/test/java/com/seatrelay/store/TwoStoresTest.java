@@ -63,6 +63,8 @@ class TwoStoresTest {
     void bothStoresGiveTheSameAnswersToTheSameRequests(long seed) {
         // 한 트랜잭션에서 돌리고 되돌린다. 여기서 보는 것은 규칙과 SQL이지 커밋이나 잠금이 아니다.
         new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+            // 250걸음을 한 트랜잭션에서 돈다. 요청 하나에 맞춘 4초 제한은 느린 기계에서 넘을 수 있다.
+            jdbc.sql("SET LOCAL transaction_timeout = 0").update();
             compare(seed);
             transaction.setRollbackOnly();
         });

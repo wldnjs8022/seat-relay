@@ -24,7 +24,7 @@ CREATE INDEX seats_empty ON seats (show_id, empty_since, id) WHERE empty_since I
 
 -- 대기. id가 작을수록 앞 순번이다.
 CREATE TABLE waitings (
-    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id         bigint GENERATED ALWAYS AS IDENTITY,
     show_id    bigint      NOT NULL REFERENCES shows,
     user_id    text        NOT NULL,
     request_id text        NOT NULL,
@@ -32,7 +32,9 @@ CREATE TABLE waitings (
     offers     int         NOT NULL DEFAULT 0, -- 지금까지 받은 제안의 수
     joined_at  timestamptz NOT NULL,
     ended_at   timestamptz,
-    UNIQUE (show_id, id),
+    -- id만의 B-tree는 두지 않는다. 있으면 PostgreSQL이 줄의 맨 앞을 찾을 때 통계에 따라 그쪽을 골라서, 모든 공연의 끝난 대기를 처음부터
+    -- 훑는다.
+    PRIMARY KEY (show_id, id),
     -- 같은 등록 요청이 몇 번을 와도 줄에는 한 번만 선다.
     UNIQUE (show_id, user_id, request_id),
     CHECK ((status IN ('WAITING', 'OFFERED')) = (ended_at IS NULL))
@@ -42,6 +44,8 @@ CREATE TABLE waitings (
 CREATE UNIQUE INDEX waitings_one_live_per_user ON waitings (show_id, user_id) WHERE status IN ('WAITING', 'OFFERED');
 -- 줄의 맨 앞부터 읽는다.
 CREATE INDEX waitings_line ON waitings (show_id, id) WHERE status = 'WAITING';
+-- 번호로 대기 하나를 찾는다. hash는 순서대로 읽을 수 없어서 위에 적은 일이 생기지 않는다.
+CREATE INDEX waitings_by_id ON waitings USING hash (id);
 
 -- 배정. 좌석 하나가 한 사람에게 간 기록이다. 처음 예매한 표(waiting_id가 NULL)도, 제안받은 취소표도 여기에 있다.
 -- 복합 외래 키는 다른 공연의 좌석이나 대기와 섞이지 않게 한다.
