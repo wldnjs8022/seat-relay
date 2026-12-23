@@ -14,6 +14,10 @@ import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.relay.RelaySnapshot;
 import com.seatrelay.relay.Waiting;
 import com.seatrelay.relay.WaitingStatus;
+import com.seatrelay.store.BoardReader;
+import com.seatrelay.store.BoardReader.Board;
+import com.seatrelay.store.BoardReader.Person;
+import com.seatrelay.store.BoardReader.SeatState;
 import com.seatrelay.store.JdbcRelayStore;
 import com.seatrelay.store.JdbcSnapshots;
 import com.seatrelay.store.ShowLock;
@@ -59,6 +63,8 @@ class RelayServiceTest {
     ShowLock lock;
     @Autowired
     JdbcRelayStore store;
+    @Autowired
+    BoardReader boards;
     @Autowired
     JdbcClient jdbc;
     @Autowired
@@ -189,6 +195,25 @@ class RelayServiceTest {
         }
     }
 
+    /** 문과 잠금을 차례로 기다린 시간을 더해도 nginx가 기다리는 6초(proxy.conf)를 넘기면 안 된다. 넘기면 멀쩡한 서버가 통째로 빠진다. */
+    @Test
+    void requestsToAStuckShowAreRefusedBeforeTheProxyGivesUp() {
+        Assignment ticket = snapshot().assignments().getFirst();
+        try (ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor()) {
+            inOneTransaction(() -> {
+                lock.exclusive(showId);
+                Instant sent = Instant.now();
+                // 문은 한 번에 하나만 들인다. 문 앞에서 오래 참으면 뒤에 선 요청일수록 늦게 거절된다.
+                List<Future<Assignment>> stuck = Stream.generate(() ->
+                        requests.submit(() -> relay.cancel(ticket.id(), ticket.userId()))).limit(5).toList();
+
+                assertThat(stuck).allSatisfy(cancel -> assertThatThrownBy(() -> cancel.get(6, TimeUnit.SECONDS))
+                        .cause().isInstanceOf(PessimisticLockingFailureException.class));
+                assertThat(Duration.between(sent, Instant.now())).isLessThan(Duration.ofSeconds(6));
+            });
+        }
+    }
+
     @Test
     void theSweeperDoesNotWaitForAStuckShow() {
         long otherShow = shows.createSoldOut("다른 공연", Instant.now().plus(Duration.ofHours(1)), 1, 3);
@@ -312,6 +337,28 @@ class RelayServiceTest {
         assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
                 .executeWithoutResult(transaction -> write.accept(Instant.now())))
                 .isInstanceOfAny(IllegalStateException.class, EmptyResultDataAccessException.class);
+    }
+
+    /** 현황은 여러 문장으로 읽는다. 그 사이에 배정이 일어나도, 줄에도 좌석에도 없는 사람이 보이면 안 된다. */
+    @Test
+    void theBoardShowsOneMomentEvenIfASeatMovesWhileItIsBeingRead() {
+        join(showId, "kim");
+        CompletableFuture<Board> reading = inOneTransaction(() -> {
+            // 좌석까지 읽고 줄을 읽기 전에 멈추게 한다.
+            jdbc.sql("LOCK TABLE waitings IN ACCESS EXCLUSIVE MODE").update();
+            CompletableFuture<Board> started = CompletableFuture.supplyAsync(() -> boards.board(showId).orElseThrow());
+            await().atMost(PATIENCE).until(() -> jdbc.sql("""
+                            SELECT count(*) FROM pg_stat_activity
+                            WHERE wait_event_type = 'Lock' AND query LIKE '%FROM waitings%ORDER BY id LIMIT%'
+                            """).query(Integer.class).single() > 0);
+            cancelFirstBuyer(0);
+            return started;
+        });
+
+        Board board = reading.orTimeout(PATIENCE.toSeconds(), TimeUnit.SECONDS).join();
+
+        assertThat(board.seats()).allSatisfy(seat -> assertThat(seat.state()).isEqualTo(SeatState.TAKEN));
+        assertThat(board.line()).extracting(Person::userId).containsExactly("kim");
     }
 
     @Test

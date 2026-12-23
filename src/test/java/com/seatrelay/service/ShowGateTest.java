@@ -3,6 +3,7 @@ package com.seatrelay.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
 import java.util.function.Supplier;
@@ -30,6 +31,23 @@ class ShowGateTest {
         assertThat(insideTogether(ShowGate.WIDTH - 1, () -> gate.together(SHOW, () -> "last one in"))).isEqualTo("last one in");
         assertBusy(() -> insideTogether(ShowGate.WIDTH, () -> gate.together(SHOW, () -> "one too many")));
         assertBusy(() -> insideTogether(1, () -> gate.alone(SHOW, () -> "alone")));
+    }
+
+    /** 새치기를 두면, 등록이 끊이지 않는 동안 취소는 문이 통째로 비는 때를 만나지 못한다. */
+    @Test
+    void whoeverComesLaterDoesNotSlipInAheadOfSomeoneWaiting() {
+        ShowGate patient = new ShowGate(Duration.ofMillis(500));
+        patient.together(SHOW, () -> {
+            Thread cancelling = Thread.ofPlatform().start(() -> assertBusy(() -> patient.alone(SHOW, () -> "alone")));
+            await().pollInterval(Duration.ofMillis(5)).until(() -> cancelling.getState() == Thread.State.TIMED_WAITING);
+
+            long since = System.nanoTime();
+            patient.together(SHOW, () -> "joined later");
+
+            assertThat(Duration.ofNanos(System.nanoTime() - since)).as("until the one waiting gave up")
+                    .isGreaterThan(Duration.ofMillis(100));
+            return "done";
+        });
     }
 
     @Test

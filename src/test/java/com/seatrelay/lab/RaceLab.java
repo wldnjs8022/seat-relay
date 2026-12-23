@@ -82,7 +82,7 @@ class RaceLab {
      * @param heldByTwo 살아 있는 배정이 둘인 좌석
      * @param takenAway 확정됐다는 답을 듣고도 좌석을 뺏긴 사람
      * @param leftEmpty 받을 수 있는 사람이 기다리는데 모든 요청이 끝난 뒤에도 비어 있는 좌석
-     * @param passedOver 앞에 섰는데 뒷사람보다 늦게 받거나 못 받은 사람
+     * @param passedOver 나온 좌석 수 안에 드는 앞 순번인데 끝내 못 받은 사람
      */
     private record Tally(String method, Race race, int overlapped, int heldByTwo, int takenAway, int leftEmpty,
             int passedOver, int errors, int retries, double millisPerRound) {
@@ -318,12 +318,14 @@ class RaceLab {
         showIds.forEach(contender::sweep);
         int passedOver = db.jdbc.sql("""
                         SELECT count(*) FROM (
-                            SELECT w.id, row_number() OVER (PARTITION BY w.show_id ORDER BY w.id) AS place
+                            SELECT w.id, w.show_id, row_number() OVER (PARTITION BY w.show_id ORDER BY w.id) AS place
                             FROM waitings w JOIN shows ON shows.id = w.show_id WHERE shows.title = :race
                         ) line
-                        WHERE place <= :seats AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.waiting_id = line.id)
+                        WHERE place <= (SELECT count(*) FROM assignments a
+                                        WHERE a.show_id = line.show_id AND a.status = 'CANCELLED')
+                          AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.waiting_id = line.id)
                         """)
-                .param("race", Race.RUSH.name()).param("seats", SEATS).query(Integer.class).single();
+                .param("race", Race.RUSH.name()).query(Integer.class).single();
         return new Tally(method, Race.RUSH, RUSHES, heldByTwo(db, Race.RUSH), 0, leftEmpty, passedOver, errors,
                 contender.retries() - retriesBefore, nanos / 1e6 / RUSHES);
     }
