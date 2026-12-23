@@ -156,7 +156,7 @@ class CrashAtEverySqlTest {
 
     @BeforeAll
     static void aDatabaseWithoutASweeper(@Autowired JdbcConnectionDetails server) {
-        database = FreshDatabase.create(server, "crash_at_every_sql");
+        database = FreshDatabase.create(server.getJdbcUrl(), server.getUsername(), server.getPassword(), "crash_at_every_sql");
         pool = new HikariDataSource();
         pool.setDataSource(database);
         pool.setMaximumPoolSize(8);
