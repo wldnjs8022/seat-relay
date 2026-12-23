@@ -2,6 +2,7 @@ package com.seatrelay.lab;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.seatrelay.lab.WithoutShowLock.RowLock;
 import com.seatrelay.lab.WithoutShowLock.Way;
 import com.seatrelay.store.ShowLock;
 import com.seatrelay.store.ShowStore;
@@ -105,17 +106,18 @@ class RaceLab {
     @Test
     void whatBreaksWhenOneThingIsTakenAway() throws Exception {
         List<Method> methods = List.of(
-                new Method("읽고 확인한 뒤 쓰기", false, db -> new WithoutShowLock(db, Way.readCommitted(false, ""))),
-                new Method("거기에 DB 제약", true, db -> new WithoutShowLock(db, Way.readCommitted(false, ""))),
+                new Method("읽고 확인한 뒤 쓰기", false, db -> new WithoutShowLock(db, Way.readCommitted(false, RowLock.NONE))),
+                new Method("거기에 DB 제약", true, db -> new WithoutShowLock(db, Way.readCommitted(false, RowLock.NONE))),
                 new Method("조건부 UPDATE + FOR UPDATE", true,
-                        db -> new WithoutShowLock(db, Way.readCommitted(true, "FOR UPDATE OF w, s"))),
+                        db -> new WithoutShowLock(db, Way.readCommitted(true, RowLock.WAIT))),
                 new Method("조건부 UPDATE + SKIP LOCKED", true,
-                        db -> new WithoutShowLock(db, Way.readCommitted(true, "FOR UPDATE OF w, s SKIP LOCKED"))),
+                        db -> new WithoutShowLock(db, Way.readCommitted(true, RowLock.SKIP))),
                 new Method("바꾸고 커밋한 뒤 따로 배정", true,
-                        db -> new WithoutShowLock(db, new Way(true, "FOR UPDATE OF w, s", true,
+                        db -> new WithoutShowLock(db, new Way(true, RowLock.WAIT, true,
                                 TransactionDefinition.ISOLATION_READ_COMMITTED))),
                 new Method("SERIALIZABLE + 재시도", true,
-                        db -> new WithoutShowLock(db, new Way(false, "", false, TransactionDefinition.ISOLATION_SERIALIZABLE))),
+                        db -> new WithoutShowLock(db, new Way(false, RowLock.NONE, false,
+                                TransactionDefinition.ISOLATION_SERIALIZABLE))),
                 new Method("이 구현에서 등록할 때의 잠금만 뺌", true, db -> new ThisProject(db, new ShowLock(db.serviceJdbc) {
                     @Override
                     public void shared(long showId) {

@@ -19,15 +19,18 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 final class WithoutShowLock implements Contender {
 
+    /** 다음 사람과 좌석을 고를 때 거는 행 잠금. */
+    enum RowLock { NONE, WAIT, SKIP }
+
     /**
      * @param conditional 상태를 바꿀 때 지금 상태를 조건으로 단다. 아니면 읽어서 확인한 뒤 번호로만 고친다. JPA의 더티 체킹이 이 모양이다.
-     * @param rowLock 다음 사람과 좌석을 고르는 SELECT에 붙이는 잠금
+     * @param rowLock 다음 사람과 좌석을 고를 때 거는 행 잠금
      * @param twoTransactions 상태를 바꿔 커밋한 뒤, 다음 사람은 새 트랜잭션에서 고른다
      * @param isolation 격리 수준({@link TransactionDefinition}의 상수)
      */
-    record Way(boolean conditional, String rowLock, boolean twoTransactions, int isolation) {
+    record Way(boolean conditional, RowLock rowLock, boolean twoTransactions, int isolation) {
 
-        static Way readCommitted(boolean conditional, String rowLock) {
+        static Way readCommitted(boolean conditional, RowLock rowLock) {
             return new Way(conditional, rowLock, false, TransactionDefinition.ISOLATION_READ_COMMITTED);
         }
     }
@@ -181,7 +184,7 @@ final class WithoutShowLock implements Contender {
     }
 
     private Optional<Pair> nextPair(long showId) {
-        return jdbc.sql("""
+        return way.rowLock() == RowLock.SKIP ? skipToNextPair(showId) : jdbc.sql("""
                         SELECT w.show_id, s.id AS seat_id, w.id AS waiting_id, w.user_id
                         FROM waitings w
                         JOIN seats s ON s.show_id = w.show_id AND s.empty_since IS NOT NULL
@@ -189,8 +192,39 @@ final class WithoutShowLock implements Contender {
                           AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.waiting_id = w.id AND a.seat_id = s.id)
                         ORDER BY w.id, s.empty_since, s.id
                         LIMIT 1
-                        """ + way.rowLock())
+                        """ + (way.rowLock() == RowLock.WAIT ? "FOR UPDATE OF w, s" : ""))
                 .param("showId", showId).query(Pair.class).optional();
+    }
+
+    /**
+     * 좌석을 먼저 잠그고 사람을 잠근다. 위의 문장에 SKIP LOCKED만 붙이면, 좌석이 이미 잠겨 있어서 버린 짝의 사람까지 잠근 채로 남아 남들도 그
+     * 사람을 건너뛴다. 기다리는 잠금을 이 순서로 걸면 서로를 기다리는 일이 잦으므로 여기서만 쓴다.
+     */
+    private Optional<Pair> skipToNextPair(long showId) {
+        List<Long> empty = jdbc.sql("""
+                        SELECT id FROM seats WHERE show_id = :showId AND empty_since IS NOT NULL ORDER BY empty_since, id
+                        """)
+                .param("showId", showId).query(Long.class).list();
+        for (long seatId : empty) {
+            if (jdbc.sql("SELECT id FROM seats WHERE id = :id AND empty_since IS NOT NULL FOR UPDATE SKIP LOCKED")
+                    .param("id", seatId).query(Long.class).optional().isEmpty()) {
+                continue;
+            }
+            Optional<Pair> pair = jdbc.sql("""
+                            SELECT w.show_id, CAST(:seatId AS bigint) AS seat_id, w.id AS waiting_id, w.user_id
+                            FROM waitings w
+                            WHERE w.show_id = :showId AND w.status = 'WAITING'
+                              AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.waiting_id = w.id AND a.seat_id = :seatId)
+                            ORDER BY w.id
+                            LIMIT 1
+                            FOR UPDATE OF w SKIP LOCKED
+                            """)
+                    .param("showId", showId).param("seatId", seatId).query(Pair.class).optional();
+            if (pair.isPresent()) {
+                return pair;
+            }
+        }
+        return Optional.empty();
     }
 
     private void offer(Pair pair) {
