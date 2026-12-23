@@ -1,0 +1,565 @@
+package com.seatrelay.lab;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.seatrelay.SeatRelayApplication;
+import com.seatrelay.relay.Assignment;
+import com.seatrelay.relay.AssignmentStatus;
+import com.seatrelay.relay.RelayPromises;
+import com.seatrelay.relay.RelaySnapshot;
+import com.seatrelay.store.BoardReader.Board;
+import com.seatrelay.store.BoardReader.BoardSeat;
+import com.seatrelay.store.BoardReader.Place;
+import com.seatrelay.store.BoardReader.SeatState;
+import com.seatrelay.store.JdbcSnapshots;
+import com.seatrelay.store.ShowStore;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.net.http.HttpTimeoutException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Queue;
+import java.util.Set;
+import java.util.SplittableRandom;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * 실험 4. 서버를 죽이고 멈추면 무엇을 잃나.
+ *
+ * <p>PostgreSQL 하나에 서버(JVM) 두 대를 붙이고 {@code kill -9}와 {@code kill -STOP}을 보낸다. 마감을 서버 메모리의 타이머가
+ * 기억하는 구현({@link MemoryTimerServer})에 같은 일을 시켜 견준다.
+ */
+@Tag("lab")
+@Tag("crash")
+class CrashLab {
+
+    private static final Duration WINDOW = Duration.ofSeconds(1);
+    private static final int SHOWS = 2;
+    private static final int SEATS = 12;
+    private static final int PEOPLE = 14;
+    private static final int CANCELLERS = 2;
+    /** 한 바퀴에 kill -9가 네 번, kill -STOP이 두 번이다. */
+    private static final int CYCLES = 3;
+
+    private static final String CALM = "calm";
+    private static final String KILL_ONE = "kill one";
+    private static final String FREEZE_ONE = "freeze one";
+    private static final String KILL_BOTH = "kill both";
+
+    /** 살아 있는 서버가 하나라도 있으면, 마감이 지난 제안은 이 안에 다음 사람에게 넘어가야 한다(P6). */
+    private static final long HAND_OVER_MILLIS = 3000;
+
+    private static final int QUIET_SHOWS = 20;
+    private static final Duration QUIET_WINDOW = Duration.ofSeconds(4);
+
+    private static final String THIS = "이 구현 (마감을 표에서 찾음)";
+    private static final String TIMER = "메모리 타이머";
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    /**
+     * @param cutByKills 죽는 순간 열려 있던 트랜잭션. 0에 가깝다면 아무 일도 안 하는 서버를 죽인 것이다.
+     * @param forgotten "됐다"고 답했는데 표에 없는 일
+     * @param twice 한 번 신청했는데 줄에 두 번 선 사람
+     * @param stuck 마감이 지난 채 아무도 넘기지 않는 좌석
+     * @param prolonged 10초 넘게 늦게 발견되어 답할 시간을 새로 받은 제안. 넘기기까지 걸린 시간으로는 드러나지 않는다
+     * @param errors 503이 아닌 5xx. 다시 보내라는 답이 아니라 서버의 결함이다
+     */
+    private record Tally(String name, int kills, long cutByKills, int freezes, long cutByFreezes, int answered, int retried,
+            int broken, int forgotten, int twice, int stuck, int prolonged, int errors, Map<String, Long> longestHandOver) {
+    }
+
+    /** 고장 하나를 낸 때부터 두 서버가 모두 돌아온 때까지. */
+    private record Phase(String what, Instant from, Instant until) {
+    }
+
+    /** @param handedOver 답하지 않은 첫 사람에게서 다음 사람에게 넘어간 좌석 */
+    private record Quiet(String name, String fault, int handedOver, Long slowestMillis) {
+    }
+
+    /**
+     * 서버가 등록을 받자마자 멈춘다. 사람들은 다른 서버로 다시 보내 줄을 섰다가 마음을 바꿔 나간다. 그 뒤에 멈췄던 서버가 깨어나 받아 둔
+     * 등록을 마저 처리한다. 다시 보낼 때 같은 요청 번호를 썼을 때와 그러지 않았을 때를 견준다.
+     */
+    @Test
+    void aFrozenServerWakesUpAfterEveryoneHasLeft() throws Exception {
+        int people = 10;
+        Map<String, Integer> backInLine = new LinkedHashMap<>();
+        for (boolean sameKey : new boolean[] {false, true}) {
+            try (LabDatabase db = new LabDatabase("resend_" + sameKey, 2);
+                    ServerProcess one = server(SeatRelayApplication.class, 18111, db, WINDOW);
+                    ServerProcess two = server(SeatRelayApplication.class, 18112, db, WINDOW);
+                    HttpClient http = HttpClient.newHttpClient()) {
+                long showId = new ShowStore(db.jdbc).createSoldOut("resend", Instant.now().plus(Duration.ofHours(1)), 1, 1);
+                one.start();
+                two.start();
+                one.awaitHealthy(http);
+                two.awaitHealthy(http);
+
+                one.freeze();
+                List<CompletableFuture<?>> unanswered = new ArrayList<>();
+                for (int i = 0; i < people; i++) {
+                    unanswered.add(http.sendAsync(join(one, showId, "person-" + i, "first").timeout(Duration.ofSeconds(1)).build(),
+                            BodyHandlers.ofString()));
+                }
+                assertThat(unanswered).allSatisfy(join -> assertThatThrownBy(join::get).hasCauseInstanceOf(HttpTimeoutException.class));
+                for (int i = 0; i < people; i++) {
+                    Place place = JSON.readValue(ok(http, join(two, showId, "person-" + i, sameKey ? "first" : "second")), Place.class);
+                    ok(http, HttpRequest.newBuilder(URI.create(two.url + "/api/waitings/" + place.waitingId()))
+                            .header("X-User-Id", "person-" + i).DELETE());
+                }
+                one.thaw();
+                Thread.sleep(2000);
+                backInLine.put(sameKey ? "같은 요청 번호로 다시 보냄" : "요청 번호를 새로 지어 다시 보냄",
+                        db.jdbc.sql("SELECT count(*) FROM waitings WHERE status = 'WAITING'").query(Integer.class).single());
+            }
+        }
+
+        StringBuilder csv = new StringBuilder("다른 서버로 다시 보낼 때,줄을 섰다가 나간 사람,서버가 깨어난 뒤 다시 줄에 서 있는 사람\n");
+        backInLine.forEach((how, count) -> csv.append(how + "," + people + "," + count + "\n"));
+        System.out.println(csv);
+        Files.writeString(Path.of("docs/results/crash-resend.csv"), csv);
+        assertThat(backInLine.values()).containsExactly(people, 0);
+    }
+
+    private static HttpRequest.Builder join(ServerProcess server, long showId, String user, String key) {
+        return HttpRequest.newBuilder(URI.create(server.url + "/api/shows/" + showId + "/waitings")).header("X-User-Id", user)
+                .header("Idempotency-Key", key).POST(BodyPublishers.noBody());
+    }
+
+    private static String ok(HttpClient http, HttpRequest.Builder request) throws Exception {
+        HttpResponse<String> response = http.send(request.build(), BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(response.uri() + " " + response.body()).isLessThan(300);
+        return response.body();
+    }
+
+    /**
+     * 서버가 모두 꺼진 채 마감이 지난다. 다시 켰을 때 아무도 줄에서 쫓겨나지 않고, 제안받았던 사람은 답할 수 있어야 한다.
+     */
+    @Test
+    void everyServerIsDownUntilLongAfterTheDeadline() throws Exception {
+        try (LabDatabase db = new LabDatabase("outage", 2);
+                ServerProcess one = server(SeatRelayApplication.class, 18113, db, QUIET_WINDOW);
+                HttpClient http = HttpClient.newHttpClient()) {
+            one.start();
+            one.awaitHealthy(http);
+            List<Long> offers = offerOneSeatPerShow(db, http, one, one);
+            one.kill();
+            Thread.sleep(QUIET_WINDOW.plusSeconds(10));
+            one.start();
+            one.awaitHealthy(http);
+
+            for (long offer : offers) {
+                ok(http, HttpRequest.newBuilder(URI.create(one.url + "/api/assignments/" + offer + "/accept"))
+                        .header("X-User-Id", "first").POST(BodyPublishers.noBody()));
+            }
+
+            assertThat(db.jdbc.sql("SELECT DISTINCT status FROM waitings WHERE user_id = 'first'").query(String.class).list())
+                    .containsExactly("SEATED");
+        }
+    }
+
+    /**
+     * 공연마다 제안이 하나씩 열려 있을 때 그 제안을 보낸 서버가 사라지고 돌아오지 않는다. 그 뒤로는 아무도 아무것도 요청하지 않는다. 남은
+     * 서버가 스스로 알아채야 한다.
+     */
+    @Test
+    void theServerThatMadeTheOffersNeverComesBack() throws Exception {
+        List<Quiet> rows = new ArrayList<>();
+        try (ExecutorService sideBySide = Executors.newFixedThreadPool(4)) {
+            List<Future<Quiet>> running = List.of(
+                    sideBySide.submit(() -> quiet(THIS, "kill -9", "quiet_relay_kill", SeatRelayApplication.class, 18101)),
+                    sideBySide.submit(() -> quiet(TIMER, "kill -9", "quiet_timer_kill", MemoryTimerServer.class, 18103)),
+                    sideBySide.submit(() -> quiet(THIS, "kill -STOP", "quiet_relay_stop", SeatRelayApplication.class, 18105)),
+                    sideBySide.submit(() -> quiet(TIMER, "kill -STOP", "quiet_timer_stop", MemoryTimerServer.class, 18107)));
+            for (Future<Quiet> one : running) {
+                rows.add(one.get());
+            }
+        }
+
+        StringBuilder csv = new StringBuilder("방법,제안을 보낸 서버에 한 일,제안,다음 사람에게 넘어간 제안,마감 뒤 넘기기까지 가장 오래(ms)\n");
+        rows.forEach(row -> csv.append(String.join(",", row.name(), row.fault(), "" + QUIET_SHOWS, "" + row.handedOver(),
+                row.slowestMillis() == null ? "" : "" + row.slowestMillis())).append('\n'));
+        System.out.println(csv);
+        Files.writeString(Path.of("docs/results/crash-quiet.csv"), csv);
+        assertThat(rows).filteredOn(row -> row.name().equals(THIS)).allSatisfy(row -> {
+            assertThat(row.handedOver()).isEqualTo(QUIET_SHOWS);
+            assertThat(row.slowestMillis()).isLessThan(HAND_OVER_MILLIS);
+        });
+        assertThat(rows).filteredOn(row -> row.name().equals(TIMER))
+                .allSatisfy(row -> assertThat(row.handedOver()).isLessThan(QUIET_SHOWS));
+    }
+
+    private static Quiet quiet(String name, String fault, String database, Class<?> main, int port) throws Exception {
+        try (LabDatabase db = new LabDatabase(database, 2);
+                ServerProcess one = server(main, port, db, QUIET_WINDOW);
+                ServerProcess two = server(main, port + 1, db, QUIET_WINDOW);
+                HttpClient http = HttpClient.newHttpClient()) {
+            one.start();
+            two.start();
+            one.awaitHealthy(http);
+            two.awaitHealthy(http);
+            offerOneSeatPerShow(db, http, one, two);
+            if (fault.equals("kill -9")) {
+                one.kill();
+            } else {
+                one.freeze();
+            }
+            Thread.sleep(QUIET_WINDOW.plusMillis(HAND_OVER_MILLIS));
+            return db.jdbc.sql("""
+                            SELECT count(*) FILTER (WHERE user_id = 'second') AS handed_over,
+                                   max(extract(epoch FROM ended_at - expires_at) * 1000) FILTER (WHERE status = 'EXPIRED') AS slowest
+                            FROM assignments
+                            """)
+                    .query((rs, row) -> new Quiet(name, fault, rs.getInt("handed_over"),
+                            rs.getObject("slowest") == null ? null : rs.getLong("slowest"))).single();
+        }
+    }
+
+    /** 공연마다 좌석 하나를 취소해 first에게 제안이 가게 한다. 그 뒤에 second가 기다린다. 제안의 번호를 돌려준다. */
+    private static List<Long> offerOneSeatPerShow(LabDatabase db, HttpClient http, ServerProcess offers, ServerProcess joins)
+            throws Exception {
+        for (int i = 0; i < QUIET_SHOWS; i++) {
+            long showId = new ShowStore(db.jdbc).createSoldOut("quiet " + i, Instant.now().plus(Duration.ofHours(1)), 1, 1);
+            long ticket = db.jdbc.sql("SELECT id FROM assignments WHERE show_id = :id").param("id", showId)
+                    .query(Long.class).single();
+            ok(http, join(joins, showId, "first", "1"));
+            ok(http, join(joins, showId, "second", "1"));
+            ok(http, HttpRequest.newBuilder(URI.create(offers.url + "/api/assignments/" + ticket + "/cancel"))
+                    .header("X-User-Id", "buyer-A1").POST(BodyPublishers.noBody()));
+        }
+        return db.jdbc.sql("SELECT id FROM assignments WHERE status = 'OFFERED' ORDER BY id").query(Long.class).list();
+    }
+
+    private static ServerProcess server(Class<?> main, int port, LabDatabase db, Duration window) throws IOException {
+        Path logs = Files.createDirectories(Path.of("build/crash-lab"));
+        return new ServerProcess(main, port, logs.resolve(main.getSimpleName() + "-" + port + ".log"),
+                List.of("--spring.datasource.url=" + db.url, "--spring.datasource.username=" + db.user,
+                        "--spring.datasource.password=" + db.password, "--relay.offer-window.min=" + window.toMillis() + "ms",
+                        "--relay.offer-window.max=" + window.toMillis() + "ms", "--relay.offer-window.rounds=1",
+                        "--spring.main.banner-mode=off", "--logging.level.root=warn"));
+    }
+
+    /**
+     * 사람들이 HTTP로 줄을 서고 답하고 취소하는 동안 서버를 죽이고 멈추기를 되풀이한다. 답을 못 받은 사람은 다른 서버에 같은 요청을 다시
+     * 보낸다. 끝난 뒤 셋을 본다. 약속을 어겼나, "됐다"고 답한 것이 표에 남아 있나, 마감이 지난 채 묶인 좌석이 있나.
+     */
+    @Test
+    void killAndFreezeServersUnderLoad() throws Exception {
+        List<Tally> tallies = new ArrayList<>();
+        try (ExecutorService sideBySide = Executors.newFixedThreadPool(2)) {
+            Future<Tally> relay = sideBySide.submit(() -> run(THIS, "crash_relay", SeatRelayApplication.class, 18091));
+            Future<Tally> timer = sideBySide.submit(() -> run(TIMER, "crash_timer", MemoryTimerServer.class, 18093));
+            tallies.add(relay.get());
+            tallies.add(timer.get());
+        }
+
+        report(tallies);
+        Tally relay = tallies.getFirst();
+        assertThat(relay.broken()).isZero();
+        assertThat(relay.forgotten()).isZero();
+        assertThat(relay.twice()).isZero();
+        assertThat(relay.stuck()).isZero();
+        assertThat(relay.prolonged()).isZero();
+        assertThat(relay.errors()).isZero();
+        assertThat(relay.cutByKills()).isGreaterThan(relay.kills() / 2);
+        // 둘 다 죽였을 때는 살아 있는 서버가 없으므로 약속한 시간을 묻지 않는다.
+        assertThat(relay.longestHandOver()).hasEntrySatisfying(KILL_ONE, slowest -> assertThat(slowest).isLessThan(HAND_OVER_MILLIS))
+                .hasEntrySatisfying(FREEZE_ONE, slowest -> assertThat(slowest).isLessThan(HAND_OVER_MILLIS));
+        assertThat(tallies.getLast().stuck()).isPositive();
+    }
+
+    private static Tally run(String name, String database, Class<?> main, int port) throws Exception {
+        try (LabDatabase db = new LabDatabase(database, 4);
+                ServerProcess one = server(main, port, db, WINDOW);
+                ServerProcess two = server(main, port + 1, db, WINDOW);
+                HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(500)).build()) {
+            List<Long> shows = IntStream.range(0, SHOWS).mapToObj(i -> new ShowStore(db.jdbc)
+                    .createSoldOut("crash " + i, Instant.now().plus(Duration.ofHours(1)), 1, SEATS)).toList();
+            one.start();
+            two.start();
+            one.awaitHealthy(http);
+            two.awaitHealthy(http);
+
+            Crowd crowd = new Crowd(http, List.of(one.url, two.url), shows);
+            Chaos chaos = new Chaos(http, one, two);
+            crowd.start();
+            chaos.run();
+            crowd.stop();
+            // 두 서버가 모두 살아 있다. 남은 제안이 끝날 시간을 넉넉히 준다.
+            Thread.sleep(WINDOW.plusSeconds(2));
+
+            return tally(name, db, shows, crowd, chaos);
+        }
+    }
+
+    private static Tally tally(String name, LabDatabase db, List<Long> shows, Crowd crowd, Chaos chaos) {
+        List<String> broken = new ArrayList<>();
+        Map<String, Long> longestHandOver = new HashMap<>();
+        Map<Long, AssignmentStatus> statuses = new ConcurrentHashMap<>();
+        Set<Long> waitings = new HashSet<>();
+        int stuck = 0;
+        int prolonged = 0;
+        for (long showId : shows) {
+            RelaySnapshot after = JdbcSnapshots.read(db.jdbc, showId);
+            broken.addAll(RelayPromises.broken(after, WINDOW));
+            prolonged += RelayPromises.prolonged(after, WINDOW).size();
+            after.waitings().forEach(waiting -> waitings.add(waiting.id()));
+            for (Assignment assignment : after.assignments()) {
+                statuses.put(assignment.id(), assignment.status());
+                if (assignment.status() == AssignmentStatus.EXPIRED) {
+                    longestHandOver.merge(chaos.during(assignment.expiresAt(), assignment.endedAt()),
+                            Duration.between(assignment.expiresAt(), assignment.endedAt()).toMillis(), Math::max);
+                }
+                if (assignment.status() == AssignmentStatus.OFFERED
+                        && assignment.expiresAt().isBefore(Instant.now().minusSeconds(1))) {
+                    stuck++;
+                }
+            }
+        }
+        broken.forEach(line -> System.out.println(name + ": " + line));
+        long forgotten = crowd.promises.stream().filter(promise -> !promise.keptBy(statuses, waitings)).count();
+        // 한 사람은 한 번만 신청한다. 다시 보낸 것은 같은 신청이다.
+        int twice = db.jdbc.sql("SELECT count(*) FROM (SELECT 1 FROM waitings GROUP BY user_id HAVING count(*) > 1) t")
+                .query(Integer.class).single();
+        return new Tally(name, chaos.kills, db.transactionsCutByKills(), chaos.freezes, db.transactionsCutByFreezes(),
+                crowd.promises.size(), crowd.retries.get(), broken.size(), (int) forgotten, twice, stuck, prolonged,
+                crowd.errors.get(), longestHandOver);
+    }
+
+    private static void report(List<Tally> tallies) throws IOException {
+        StringBuilder csv = new StringBuilder("방법,kill -9,그때 끊긴 트랜잭션,kill -STOP,그때 끊긴 트랜잭션,됐다고 답한 요청,"
+                + "다시 보낸 요청,어긴 약속,답과 다른 결과,줄에 두 번 선 사람,묶인 좌석(24석 가운데),시간을 새로 받은 제안,503이 아닌 오류,"
+                + "넘기기까지 가장 오래(ms): 평소,하나를 죽였을 때,하나를 멈췄을 때,둘 다 죽였을 때\n");
+        for (Tally tally : tallies) {
+            csv.append(String.join(",", tally.name(), "" + tally.kills(), "" + tally.cutByKills(), "" + tally.freezes(),
+                    "" + tally.cutByFreezes(), "" + tally.answered(), "" + tally.retried(), "" + tally.broken(),
+                    "" + tally.forgotten(), "" + tally.twice(), "" + tally.stuck(), "" + tally.prolonged(), "" + tally.errors(),
+                    "" + tally.longestHandOver().get(CALM),
+                    "" + tally.longestHandOver().get(KILL_ONE), "" + tally.longestHandOver().get(FREEZE_ONE),
+                    "" + tally.longestHandOver().get(KILL_BOTH))).append('\n');
+        }
+        System.out.println(csv);
+        Files.writeString(Path.of("docs/results/crash.csv"), csv);
+    }
+
+    /** 서버를 죽이고 멈추는 차례. 다음 일을 하기 전에 두 서버가 모두 돌아온 것을 확인한다. */
+    private static final class Chaos {
+
+        private final HttpClient http;
+        private final ServerProcess one;
+        private final ServerProcess two;
+        private final List<Phase> phases = new ArrayList<>();
+        private int kills;
+        private int freezes;
+
+        private Chaos(HttpClient http, ServerProcess one, ServerProcess two) {
+            this.http = http;
+            this.one = one;
+            this.two = two;
+        }
+
+        private void run() throws Exception {
+            Thread.sleep(1500);
+            for (int cycle = 0; cycle < CYCLES; cycle++) {
+                for (ServerProcess victim : List.of(one, two)) {
+                    during(KILL_ONE, () -> {
+                        victim.kill();
+                        kills++;
+                        victim.start();
+                    });
+                    during(FREEZE_ONE, () -> {
+                        victim.freeze();
+                        freezes++;
+                        Thread.sleep(3500);
+                        victim.thaw();
+                    });
+                }
+                during(KILL_BOTH, () -> {
+                    one.kill();
+                    two.kill();
+                    kills += 2;
+                    one.start();
+                    two.start();
+                });
+            }
+        }
+
+        private void during(String what, Step step) throws Exception {
+            Instant from = Instant.now();
+            step.run();
+            one.awaitHealthy(http);
+            two.awaitHealthy(http);
+            phases.add(new Phase(what, from, Instant.now()));
+            Thread.sleep(1500);
+        }
+
+        /** 그사이에 겹친 고장. 멈추기 직전에 마감된 제안도 고장 때문에 늦으므로 그 고장의 몫이다. */
+        private String during(Instant from, Instant until) {
+            return phases.stream().filter(phase -> from.isBefore(phase.until()) && until.isAfter(phase.from()))
+                    .map(Phase::what).findFirst().orElse(CALM);
+        }
+
+        private interface Step {
+            void run() throws Exception;
+        }
+    }
+
+    /** 서버가 "됐다"고 답한 일 하나. */
+    private record Promise(String kind, long id) {
+
+        private boolean keptBy(Map<Long, AssignmentStatus> assignments, Set<Long> waitings) {
+            return switch (kind) {
+                case "join" -> waitings.contains(id);
+                // 받은 표는 나중에 취소될 수 있다.
+                case "accept" -> assignments.get(id) == AssignmentStatus.CONFIRMED
+                        || assignments.get(id) == AssignmentStatus.CANCELLED;
+                case "decline" -> assignments.get(id) == AssignmentStatus.DECLINED;
+                case "cancel" -> assignments.get(id) == AssignmentStatus.CANCELLED;
+                default -> throw new IllegalStateException(kind);
+            };
+        }
+    }
+
+    /** 줄을 서고, 제안에 답하고, 표를 취소하는 사람들. 서버가 답하지 않으면 다른 서버에 같은 요청을 다시 보낸다. */
+    private static final class Crowd {
+
+        private final HttpClient http;
+        private final List<String> servers;
+        private final List<Long> shows;
+        private final Queue<Promise> promises = new ConcurrentLinkedQueue<>();
+        private final AtomicInteger retries = new AtomicInteger();
+        private final AtomicInteger errors = new AtomicInteger();
+        private final ExecutorService threads = Executors.newFixedThreadPool(PEOPLE + CANCELLERS);
+        private final List<Future<?>> running = new ArrayList<>();
+        private volatile boolean done;
+
+        private Crowd(HttpClient http, List<String> servers, List<Long> shows) {
+            this.http = http;
+            this.servers = servers;
+            this.shows = shows;
+        }
+
+        private void start() {
+            for (int i = 0; i < PEOPLE; i++) {
+                int thread = i;
+                running.add(threads.submit(() -> {
+                    SplittableRandom random = new SplittableRandom(thread);
+                    for (int n = 0; !done; n++) {
+                        liveThroughOneWaiting("p" + thread + "-" + n, shows.get(random.nextInt(SHOWS)), random);
+                    }
+                    return null;
+                }));
+            }
+            for (int i = 0; i < CANCELLERS; i++) {
+                SplittableRandom random = new SplittableRandom(1000 + i);
+                running.add(threads.submit(() -> {
+                    while (!done) {
+                        cancelSomeone(shows.get(random.nextInt(SHOWS)), random);
+                        Thread.sleep(40);
+                    }
+                    return null;
+                }));
+            }
+        }
+
+        private void stop() throws Exception {
+            done = true;
+            for (Future<?> one : running) {
+                one.get();
+            }
+            threads.shutdown();
+        }
+
+        private void liveThroughOneWaiting(String user, long showId, SplittableRandom random) throws Exception {
+            Place place = call("POST", "/api/shows/" + showId + "/waitings", user, Place.class).orElseThrow();
+            promised("join", place.waitingId());
+            long giveUp = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (place.offer() == null && place.status().equals("WAITING") && System.nanoTime() < giveUp && !done) {
+                Thread.sleep(50);
+                place = call("GET", "/api/waitings/" + place.waitingId(), user, Place.class).orElseThrow();
+            }
+            int dice = random.nextInt(10);
+            if (place.offer() != null && dice < 5) {
+                answer("accept", place.offer().assignmentId(), user);
+            } else if (place.offer() != null && dice < 7) {
+                answer("decline", place.offer().assignmentId(), user);
+                call("DELETE", "/api/waitings/" + place.waitingId(), user, Place.class);
+            } else if (place.offer() == null) {
+                call("DELETE", "/api/waitings/" + place.waitingId(), user, Place.class);
+            }
+            // 나머지는 제안을 보고도 답하지 않는다. 만료되어 다음 사람에게 넘어간다.
+        }
+
+        private void cancelSomeone(long showId, SplittableRandom random) throws Exception {
+            List<BoardSeat> taken = call("GET", "/api/shows/" + showId, "someone", Board.class).orElseThrow().seats()
+                    .stream().filter(seat -> seat.state() == SeatState.TAKEN).toList();
+            if (!taken.isEmpty()) {
+                BoardSeat seat = taken.get(random.nextInt(taken.size()));
+                answer("cancel", seat.assignmentId(), seat.userId());
+            }
+        }
+
+        private void answer(String kind, long assignmentId, String user) throws Exception {
+            if (call("POST", "/api/assignments/" + assignmentId + "/" + kind, user, Assignment.class).isPresent()) {
+                promised(kind, assignmentId);
+            }
+        }
+
+        private void promised(String kind, long id) {
+            promises.add(new Promise(kind, id));
+        }
+
+        /** 규칙이 거절하면(4xx) 빈 값. 서버가 답하지 않거나 5xx면 답을 들을 때까지 서버를 바꿔 가며 다시 보낸다. */
+        private <T> Optional<T> call(String method, String path, String user, Class<T> type) throws Exception {
+            int first = Math.floorMod(user.hashCode(), servers.size());
+            for (int attempt = 0; attempt < 600; attempt++) {
+                HttpRequest request = HttpRequest.newBuilder(URI.create(servers.get((first + attempt) % servers.size()) + path))
+                        .method(method, BodyPublishers.noBody()).header("X-User-Id", user).header("Idempotency-Key", "1")
+                        .timeout(Duration.ofSeconds(3)).build();
+                try {
+                    HttpResponse<String> response = http.send(request, BodyHandlers.ofString());
+                    if (response.statusCode() < 300) {
+                        return Optional.of(JSON.readValue(response.body(), type));
+                    }
+                    if (response.statusCode() < 500) {
+                        return Optional.empty();
+                    }
+                    if (response.statusCode() != 503) {
+                        errors.incrementAndGet();
+                    }
+                } catch (IOException e) {
+                    // 죽었거나 멈췄다.
+                }
+                retries.incrementAndGet();
+                Thread.sleep(attempt < 2 ? 20 : 100);
+            }
+            throw new IllegalStateException("no server answered " + method + " " + path);
+        }
+    }
+}

@@ -36,6 +36,25 @@ tasks.withType(JavaCompile).configureEach {
     options.compilerArgs << '-parameters'
 }
 
-tasks.withType(Test).configureEach {
-    useJUnitPlatform()
+tasks.named('test') {
+    useJUnitPlatform {
+        excludeTags 'lab'
+    }
+}
+
+// 실험. 몇 분씩 걸려서 빌드에는 넣지 않고 이름을 불러 돌린다(./gradlew raceLab). 결과는 docs/results에 쓴다.
+['race', 'cost', 'window', 'crash'].each { lab ->
+    tasks.register("${lab}Lab", Test) {
+        group = 'lab'
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform {
+            includeTags lab
+        }
+        outputs.upToDateWhen { false }
+        testLogging {
+            showStandardStreams = true
+            exceptionFormat = 'full'
+        }
+    }
 }

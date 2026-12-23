@@ -1,0 +1,83 @@
+package com.seatrelay.lab;
+
+import com.seatrelay.FreshDatabase;
+import com.seatrelay.TestcontainersConfiguration;
+import com.zaxxer.hikari.HikariDataSource;
+import java.util.List;
+import javax.sql.DataSource;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/** 실험 하나가 쓰는 데이터베이스와 그 연결 풀. PostgreSQL 컨테이너는 실험끼리 함께 쓴다. */
+final class LabDatabase implements AutoCloseable {
+
+    /** 로그 줄마다 데이터베이스 이름을 적게 해서, 함께 도는 실험끼리 섞이지 않게 센다. */
+    private static final PostgreSQLContainer SERVER = new PostgreSQLContainer(TestcontainersConfiguration.POSTGRES_IMAGE)
+            .withCommand("postgres", "-c", "fsync=off", "-c", "log_line_prefix=%d ", "-c", "max_connections=200");
+
+    /** 판을 차리고 끝난 뒤 표를 읽는 데 쓴다. */
+    final JdbcClient jdbc;
+    /** 시험받는 서비스가 쓴다. 가끔 멈추게 했다면 이쪽만 멈춘다. */
+    final JdbcClient serviceJdbc;
+    final JdbcTransactionManager serviceTransactions;
+
+    final String url;
+    final String user;
+    final String password;
+    private final String name;
+    private final HikariDataSource pool = new HikariDataSource();
+
+    LabDatabase(String name, int connections) {
+        this(name, connections, 0);
+    }
+
+    /** @param stutter 서비스가 SQL 하나를 보내기 전에 멈출 확률({@link StutteringDataSource}) */
+    LabDatabase(String name, int connections, double stutter) {
+        this.name = name;
+        SERVER.start();
+        url = SERVER.getJdbcUrl().replaceFirst("/[^/?]+(\\?.*)?$", "/" + name + "$1");
+        user = SERVER.getUsername();
+        password = SERVER.getPassword();
+        pool.setDataSource(FreshDatabase.create(SERVER.getJdbcUrl(), user, password, name));
+        pool.setMaximumPoolSize(connections);
+        pool.setMinimumIdle(connections);
+        DataSource service = stutter == 0 ? pool : new StutteringDataSource(pool, stutter);
+        jdbc = JdbcClient.create(pool);
+        serviceJdbc = JdbcClient.create(service);
+        serviceTransactions = new JdbcTransactionManager(service);
+    }
+
+    /** 트랜잭션을 연 채 멈춰서 DB가 끊은 연결의 수. */
+    long transactionsCutByFreezes() {
+        return logged("due to idle-in-transaction timeout");
+    }
+
+    /** 트랜잭션을 연 채 죽어서 DB가 되돌린 연결의 수. 하나도 없다면 죽인 것이 아무것도 시험하지 못했다. */
+    long transactionsCutByKills() {
+        return logged("unexpected EOF on client connection with an open transaction");
+    }
+
+    private long logged(String message) {
+        return SERVER.getLogs().lines().filter(line -> line.startsWith(name + " ") && line.contains(message)).count();
+    }
+
+    /** 배정 표의 CHECK와 유니크 인덱스를 뺀다. 약속을 어기는 구현이 무엇을 어기는지 끝까지 보려는 것이다. */
+    void dropConstraints() {
+        for (String check : jdbc.sql("""
+                        SELECT conname FROM pg_constraint WHERE conrelid = 'assignments'::regclass AND contype = 'c'
+                        """).query(String.class).list()) {
+            jdbc.sql("ALTER TABLE assignments DROP CONSTRAINT " + check).update();
+        }
+        for (String index : List.of("assignments_one_live_per_seat", "assignments_one_open_offer_per_waiting",
+                "assignments_never_same_seat_twice")) {
+            jdbc.sql("DROP INDEX " + index).update();
+        }
+        jdbc.sql("CREATE INDEX ON assignments (seat_id, waiting_id)").update();
+    }
+
+    @Override
+    public void close() {
+        pool.close();
+    }
+}
