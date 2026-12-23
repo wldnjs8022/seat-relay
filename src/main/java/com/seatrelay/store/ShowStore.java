@@ -1,6 +1,8 @@
 package com.seatrelay.store;
 
 import com.seatrelay.relay.Show;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -26,10 +28,12 @@ public class ShowStore {
     public Optional<ShowAt> findWithDbTime(long showId) {
         return jdbc.sql("SELECT *, clock_timestamp() AS now FROM shows WHERE id = :id")
                 .param("id", showId)
-                .query((rs, row) -> new ShowAt(
-                        new Show(rs.getLong("id"), rs.getString("title"), JdbcRelayStore.instant(rs, "offers_close_at")),
-                        JdbcRelayStore.instant(rs, "now")))
+                .query((rs, row) -> new ShowAt(show(rs, row), JdbcRelayStore.instant(rs, "now")))
                 .optional();
+    }
+
+    static Show show(ResultSet rs, int row) throws SQLException {
+        return new Show(rs.getLong("id"), rs.getString("title"), JdbcRelayStore.instant(rs, "offers_close_at"));
     }
 
     /** 마감이 지났는데 아직 끝나지 않은 제안이 있는 공연. 오래 밀린 공연부터다. */

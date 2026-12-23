@@ -1,0 +1,45 @@
+package com.seatrelay.service;
+
+import com.seatrelay.store.ShowStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/**
+ * 마감이 지난 제안을 찾아 다음 사람에게 넘긴다.
+ *
+ * <p>할 일은 모두 표에 있다. 서버가 꺼져 있던 동안 지난 마감도 다시 켜면 첫 차례에 찾는다. 서버가 여러 대면 저마다 돌고, 같은
+ * 공연을 함께 집으면 늦은 쪽은 잠금을 얻은 뒤에 할 일이 없음을 본다.
+ */
+@Component
+public class OfferSweeper {
+
+    private static final Logger log = LoggerFactory.getLogger(OfferSweeper.class);
+
+    /** 한 트랜잭션에서 만료하는 최대 수. 밀린 것이 많아도 공연 잠금을 오래 쥐지 않으려고 나눈다. */
+    private static final int BATCH = 50;
+
+    private final ShowStore shows;
+    private final RelayService relay;
+
+    public OfferSweeper(ShowStore shows, RelayService relay) {
+        this.shows = shows;
+        this.relay = relay;
+    }
+
+    @Scheduled(fixedDelayString = "${relay.sweep-interval}")
+    public void sweep() {
+        for (long showId : shows.findIdsWithOverdueOffers()) {
+            try {
+                int expired;
+                do {
+                    expired = relay.expireOverdue(showId, BATCH);
+                } while (expired == BATCH);
+            } catch (RuntimeException e) {
+                // 한 공연의 실패가 다른 공연을 막지 않게 하고, 이 공연은 다음 차례에 다시 한다.
+                log.warn("Could not expire offers of show {}; trying again on the next sweep", showId, e);
+            }
+        }
+    }
+}
