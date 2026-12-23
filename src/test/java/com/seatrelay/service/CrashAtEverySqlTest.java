@@ -46,8 +46,8 @@ import org.springframework.transaction.support.DefaultTransactionStatus;
  * 요청 하나가 DB에 보내는 것(SQL과 COMMIT) 사이의 모든 틈에서 서버를 죽여 보고, 멈춰도 본다. 죽였을 때는 틈마다 셋을 확인한다.
  *
  * <ol>
- *   <li>죽은 직후, 아무도 손대지 않은 표에서 약속 P1~P5가 맞다. 복구할 것이 없다.</li>
- *   <li>표는 그 요청을 아예 안 한 모습이거나 다 한 모습이다. 하다 만 모습은 없다.</li>
+ *   <li>죽은 직후, 아무도 손대지 않은 DB에서 약속 P1~P5가 맞다. 복구할 것이 없다.</li>
+ *   <li>DB는 그 요청을 아예 안 한 모습이거나 다 한 모습이다. 하다 만 모습은 없다.</li>
  *   <li>답을 못 받은 사람이 같은 요청을 다시 보내면, 한 번도 죽지 않았을 때와 같은 모습이 된다.</li>
  * </ol>
  */
@@ -368,7 +368,7 @@ class CrashAtEverySqlTest {
             return RelayPromises.broken(snapshot(), request.window.min());
         }
 
-        /** 번호와 시각을 뺀 표의 모습. 견줄 수 있게 줄과 배정을 순서대로 적는다. */
+        /** 번호와 시각을 뺀 DB의 모습. 견줄 수 있게 줄과 배정을 순서대로 적는다. */
         private List<String> shape() {
             RelaySnapshot now = snapshot();
             List<Long> seats = now.seats().stream().map(RelaySnapshot.Seat::id).toList();

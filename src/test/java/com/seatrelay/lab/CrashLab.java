@@ -78,14 +78,14 @@ class CrashLab {
     private static final int QUIET_SHOWS = 20;
     private static final Duration QUIET_WINDOW = Duration.ofSeconds(4);
 
-    private static final String THIS = "이 구현 (마감을 표에서 찾음)";
+    private static final String THIS = "이 구현 (마감을 DB에서 찾음)";
     private static final String TIMER = "메모리 타이머";
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     /**
      * @param cutByKills 죽는 순간 열려 있던 트랜잭션. 언제 죽는지는 우연이라 적을 수도 있다. SQL 사이의 모든 틈은 CrashAtEverySqlTest가 본다
-     * @param forgotten "됐다"고 답했는데 표에 없는 일
+     * @param forgotten "됐다"고 답했는데 DB에 없는 일
      * @param twice 한 번 신청했는데 줄에 두 번 선 사람
      * @param stuck 마감이 지난 채 아무도 넘기지 않는 좌석
      * @param prolonged 10초 넘게 늦게 발견되어 답할 시간을 새로 받은 제안. 넘기기까지 걸린 시간으로는 드러나지 않는다
@@ -104,8 +104,8 @@ class CrashLab {
     }
 
     /**
-     * 서버가 등록을 받자마자 멈춘다. 사람들은 다른 서버로 다시 보내 줄을 섰다가 마음을 바꿔 나간다. 그 뒤에 멈췄던 서버가 깨어나 받아 둔
-     * 등록을 마저 처리한다. 다시 보낼 때 같은 요청 번호를 썼을 때와 그러지 않았을 때를 견준다.
+     * 멈춘 서버에 등록을 보낸다. 답은 오지 않는다. 사람들은 다른 서버로 다시 보내 줄을 섰다가 마음을 바꿔 나간다. 그 뒤에 멈췄던 서버가
+     * 깨어나 쌓여 있던 등록을 처리한다. 다시 보낼 때 같은 요청 번호를 썼을 때와 그러지 않았을 때를 견준다.
      */
     @Test
     void aFrozenServerWakesUpAfterEveryoneHasLeft() throws Exception {
@@ -268,7 +268,7 @@ class CrashLab {
 
     /**
      * 사람들이 HTTP로 줄을 서고 답하고 취소하는 동안 서버를 죽이고 멈추기를 되풀이한다. 답을 못 받은 사람은 다른 서버에 같은 요청을 다시
-     * 보낸다. 끝난 뒤 셋을 본다. 약속을 어겼나, "됐다"고 답한 것이 표에 남아 있나, 마감이 지난 채 묶인 좌석이 있나.
+     * 보낸다. 끝난 뒤 셋을 본다. 약속을 어겼나, "됐다"고 답한 것이 DB에 남아 있나, 마감이 지난 채 묶인 좌석이 있나.
      */
     @Test
     void killAndFreezeServersUnderLoad() throws Exception {

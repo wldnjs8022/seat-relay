@@ -59,7 +59,7 @@ class NextMatchTest {
         });
     }
 
-    /** 이 트랜잭션이 읽은 대기의 수. 표를 다 훑은 것은 seq_tup_read에, 인덱스를 타고 읽은 것은 idx_tup_fetch에 쌓인다. */
+    /** 이 트랜잭션이 읽은 대기의 수. 테이블을 다 훑은 것은 seq_tup_read에, 인덱스를 타고 읽은 것은 idx_tup_fetch에 쌓인다. */
     private long waitingsRead() {
         return jdbc.sql("SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relname = 'waitings'")
                 .query(Long.class).single();

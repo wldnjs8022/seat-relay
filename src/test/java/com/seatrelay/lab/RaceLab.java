@@ -34,9 +34,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.TransactionDefinition;
 
 /**
- * 실험 1. 잠금을 하나씩 빼 보면 무엇이 틀리나.
+ * 실험 1. 공연 잠금 대신 다른 방법을 쓰면 무엇이 틀리나.
  *
- * <p>요청 둘을 같은 때에 쏘는 판 셋과, 등록과 취소가 한꺼번에 몰리는 판 하나를 방법마다 똑같이 되풀이한다. 끝난 뒤 표를 읽고 사람들이
+ * <p>요청 둘을 같은 때에 쏘는 판 셋과, 등록과 취소가 한꺼번에 몰리는 판 하나를 방법마다 똑같이 되풀이한다. 끝난 뒤 테이블을 읽고 사람들이
  * 들은 답과 견준다.
  *
  * <p>SQL 500번에 한 번은 보내기 전에 서버가 50ms 멈춘다({@link StutteringDataSource}). 일부러 가장 많이 겹치게 했으므로 숫자는 실제
@@ -337,7 +337,7 @@ class RaceLab {
                 errors, contender.retries() - retriesBefore, nanos / 1e6 / RUSHES);
     }
 
-    // ---- 끝난 뒤 표 읽기 ----
+    // ---- 끝난 뒤 테이블 읽기 ----
 
     private static int heldByTwo(LabDatabase db, Race race) {
         return db.jdbc.sql("""

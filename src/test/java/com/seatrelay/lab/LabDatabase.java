@@ -25,7 +25,7 @@ final class LabDatabase implements AutoCloseable {
         SERVER.start();
     }
 
-    /** 판을 차리고 끝난 뒤 표를 읽는 데 쓴다. */
+    /** 판을 차리고 끝난 뒤 테이블을 읽는 데 쓴다. */
     final JdbcClient jdbc;
     /** 시험받는 서비스가 쓴다. 가끔 멈추게 했다면 이쪽만 멈춘다. */
     final JdbcClient serviceJdbc;
@@ -81,7 +81,7 @@ final class LabDatabase implements AutoCloseable {
         return new Cut(lines.size(), lines.stream().filter(line -> !line.startsWith(name + " 0 ")).count());
     }
 
-    /** 배정 표의 CHECK와 유니크 인덱스를 뺀다. 약속을 어기는 구현이 무엇을 어기는지 끝까지 보려는 것이다. */
+    /** 배정 테이블의 CHECK와 유니크 인덱스를 뺀다. 약속을 어기는 구현이 무엇을 어기는지 끝까지 보려는 것이다. */
     void dropConstraints() {
         for (String check : jdbc.sql("""
                         SELECT conname FROM pg_constraint WHERE conrelid = 'assignments'::regclass AND contype = 'c'

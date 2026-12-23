@@ -41,7 +41,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 
 /**
- * 서버 두 대에 온갖 요청을 한꺼번에 쏟아붓고, 끝난 뒤 표만 읽어 약속이 한 번도 깨지지 않았는지 본다.
+ * 서버 두 대에 온갖 요청을 한꺼번에 쏟아붓고, 끝난 뒤 테이블만 읽어 약속이 한 번도 깨지지 않았는지 본다.
  *
  * <p>답할 시간이 아주 짧아서 수락, 거절, 만료, 나가기가 끊임없이 겹친다.
  */

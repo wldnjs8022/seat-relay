@@ -12,7 +12,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 공연 잠금 없이 같은 일을 하는 서비스. 규칙과 표는 이 프로젝트와 같고, 겹치는 요청을 막는 방법만 {@link Way}에 따라 다르다.
+ * 공연 잠금 없이 같은 일을 하는 서비스. 규칙과 테이블은 이 프로젝트와 같고, 겹치는 요청을 막는 방법만 {@link Way}에 따라 다르다.
  *
  * <p>좌석을 비우거나 줄을 바꾸는 요청은 모두 끝에 배정까지 한다. 그러니 한쪽이 먼저 커밋했다면 다른 쪽이 짝을 짓는다. 교착이나 직렬화
  * 실패로 되돌려진 트랜잭션은 처음부터 다시 한다. 상대를 일부러 허술하게 만들면 견주는 뜻이 없다.
