@@ -8,6 +8,7 @@ import static org.awaitility.Awaitility.await;
 import com.seatrelay.IntegrationTest;
 import com.seatrelay.relay.Assignment;
 import com.seatrelay.relay.AssignmentStatus;
+import com.seatrelay.relay.RelayException;
 import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.relay.RelaySnapshot;
 import com.seatrelay.relay.Waiting;
@@ -105,6 +106,26 @@ class RelayServiceTest {
             assertThat(kim.status()).isEqualTo(WaitingStatus.OFFERED);
             assertThat(store.findOpenOffer(kim.id())).isPresent();
         });
+        assertPromisesKept();
+    }
+
+    @Test
+    void anAnswerThatWaitedForTheLockPastItsDeadlineIsTooLate() {
+        Waiting kim = join(showId, "kim");
+        cancelFirstBuyer(0);
+        Assignment offer = store.findOpenOffer(kim.id()).orElseThrow();
+
+        CompletableFuture<Assignment> accepting = new TransactionTemplate(transactionManager).execute(transaction -> {
+            lock.exclusive(showId);
+            CompletableFuture<Assignment> started = CompletableFuture.supplyAsync(() -> relay.accept(offer.id(), "kim"));
+            awaitSomeoneWaitingForTheLock();
+            assertThat(dbTime()).as("kim answered in time").isBefore(offer.expiresAt());
+            await().atMost(PATIENCE).until(() -> dbTime().isAfter(offer.expiresAt()));
+            return started;
+        });
+
+        assertThatThrownBy(accepting::get).cause().isInstanceOfSatisfying(RelayException.class,
+                e -> assertThat(e.code()).isEqualTo(RelayException.Code.OFFER_EXPIRED));
         assertPromisesKept();
     }
 
@@ -253,6 +274,10 @@ class RelayServiceTest {
     private WaitingStatus statusOf(Waiting waiting) {
         // 바깥 트랜잭션의 연결이 아니라 새 연결로 읽는다.
         return CompletableFuture.supplyAsync(() -> store.findWaiting(waiting.id()).orElseThrow().status()).join();
+    }
+
+    private Instant dbTime() {
+        return shows.findWithDbTime(showId).orElseThrow().now();
     }
 
     private void awaitSomeoneWaitingForTheLock() {
