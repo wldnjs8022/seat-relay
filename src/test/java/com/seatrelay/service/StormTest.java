@@ -36,7 +36,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 
 /**
- * 서버 두 대에 온갖 요청을 한꺼번에 쏟아붓고, 끝난 뒤 표만 읽어 약속 P1~P5가 한 번도 깨지지 않았는지 본다.
+ * 서버 두 대에 온갖 요청을 한꺼번에 쏟아붓고, 끝난 뒤 표만 읽어 약속이 한 번도 깨지지 않았는지 본다.
  *
  * <p>제안 시간이 아주 짧아서 수락, 거절, 만료, 나가기가 끊임없이 겹친다.
  */
@@ -114,6 +114,7 @@ class StormTest {
             for (long showId : shows) {
                 RelaySnapshot after = JdbcSnapshots.read(jdbc, showId);
                 assertThat(RelayPromises.broken(after, WINDOW)).isEmpty();
+                assertThat(RelayPromises.late(after, Instant.now(), Duration.ofSeconds(2))).isEmpty();
                 Map<AssignmentStatus, Long> happened = after.assignments().stream()
                         .collect(Collectors.groupingBy(Assignment::status, Collectors.counting()));
                 // 끝난 까닭이 고루 섞이지 않았다면 겹치게 하지 못한 것이다.

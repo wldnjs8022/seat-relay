@@ -16,7 +16,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 약속 P1~P5(docs/design.md)를 어겼는지 표에 남은 행만 읽어 찾는다. 테스트와 실험이 모두 이 검사기를 쓴다.
+ * 약속 P1~P6(docs/design.md)을 어겼는지 표에 남은 행만 읽어 찾는다. 테스트와 실험이 모두 이 검사기를 쓴다.
  *
  * <p>규칙 코드({@link RelayEngine})를 부르지 않는다. 배정과 대기의 시각을 순서대로 되감아 그때그때의 줄과 빈 좌석을 다시 만들고,
  * 제안마다 "그 순간 이 좌석을 받을 수 있는 더 앞선 사람이 있었나"를, 순간마다 "받을 사람이 있는데 빈 좌석이 있었나"를 본다. 한
@@ -34,7 +34,7 @@ public final class RelayPromises {
     }
 
     /**
-     * 어긴 것을 한 줄씩 돌려준다. 비어 있으면 모두 지켰다. 줄은 "P1 ", "P4 "처럼 약속의 번호로 시작한다.
+     * P1~P5를 어긴 것을 한 줄씩 돌려준다. 비어 있으면 모두 지켰다. 줄은 "P1 ", "P4 "처럼 약속의 번호로 시작한다.
      *
      * @param minWindow 제안 시간의 최솟값. 마감까지 이보다 적게 남으면 제안하지 않으므로 그때의 빈 좌석은 어긴 것이 아니다.
      */
@@ -45,6 +45,21 @@ public final class RelayPromises {
         check.deadlinesWereKept();
         check.replay();
         return check.broken;
+    }
+
+    /**
+     * P6을 어긴 것. 마감이 지나고 {@code patience}가 더 흐르도록 끝나지 않은 제안이다. 좌석이 "제안 중"으로 묶여 있을 뿐 빈 것은 아니라서
+     * 나머지 약속으로는 드러나지 않는다.
+     *
+     * @param now 표를 읽은 순간의 DB 시각
+     */
+    public static List<String> late(RelaySnapshot snapshot, Instant now, Duration patience) {
+        return snapshot.assignments().stream()
+                .filter(offer -> offer.status() == AssignmentStatus.OFFERED || offer.status() == AssignmentStatus.EXPIRED)
+                .filter(offer -> offer.expiresAt().plus(patience).isBefore(offer.endedAt() == null ? now : offer.endedAt()))
+                .map(offer -> "P6 offer " + offer.id() + " of seat " + offer.seatId() + " ended at " + offer.endedAt()
+                        + ", more than " + patience + " after " + offer.expiresAt())
+                .toList();
     }
 
     /** P1. 지금뿐 아니라 지난 어느 순간에도 좌석을 둘이 쥔 적이 없다. */

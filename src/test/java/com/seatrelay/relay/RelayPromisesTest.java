@@ -96,6 +96,26 @@ class RelayPromisesTest {
                 offer.expiresAt())));
     }
 
+    @Test
+    void anOfferLeftOpenLongAfterItsDeadlineBreaksP6AndNothingElse() {
+        // 아무도 만료하지 않는다. 좌석은 "제안 중"이라 빈 것이 아니므로 P1~P5로는 보이지 않는다.
+        InMemoryRelayStore store = new InMemoryRelayStore(SHOW, 3, START);
+        RelayEngine engine = new RelayEngine(store, WINDOW);
+        engine.join(SHOW, "a", START);
+        engine.join(SHOW, "b", START.plusSeconds(1));
+        engine.cancel(SHOW, 1, "buyer-1", START.plusSeconds(2));
+        Instant deadline = store.findOpenOffer(1).orElseThrow().expiresAt();
+        Duration patience = Duration.ofSeconds(1);
+
+        assertThat(RelayPromises.broken(store.snapshot(), MIN)).isEmpty();
+        assertThat(RelayPromises.late(store.snapshot(), deadline.plus(patience), patience)).isEmpty();
+        assertThat(RelayPromises.late(store.snapshot(), deadline.plus(patience).plusMillis(1), patience))
+                .singleElement().asString().startsWith("P6");
+
+        engine.expireOverdue(SHOW, deadline.plusSeconds(5), 10);
+        assertThat(RelayPromises.late(store.snapshot(), deadline.plusSeconds(6), patience)).hasSize(1);
+    }
+
     private static InMemoryRelayStore sound() {
         return new InMemoryRelayStore(SHOW, 3, START);
     }
