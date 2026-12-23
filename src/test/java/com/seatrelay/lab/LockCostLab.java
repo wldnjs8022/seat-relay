@@ -45,7 +45,8 @@ class LockCostLab {
     private static final int JOINERS_PER_SERVER = 16;
     private static final int CONNECTIONS_PER_SERVER = 20;
 
-    private record Cost(String lock, long joinsPerSecond, long cancelMedian, long cancelSlowest, int cancels, int gaveUp) {
+    /** @param refused 너무 오래 기다려서 503으로 답했을 등록과 취소 */
+    private record Cost(String lock, long joinsPerSecond, long cancelMedian, long cancelSlowest, int cancels, int refused) {
     }
 
     @Test
@@ -80,7 +81,7 @@ class LockCostLab {
         report(costs);
 
         assertThat(costs.getLast().joinsPerSecond()).isGreaterThan(costs.getFirst().joinsPerSecond());
-        assertThat(costs.getLast().gaveUp()).isZero();
+        assertThat(costs.getLast().refused()).isZero();
     }
 
     private record Backlog(int offers, int handedOver, int extended, int turns, long longestTurn, long total, Long neighbour) {
@@ -174,18 +175,23 @@ class LockCostLab {
         List<Long> tickets = db.jdbc.sql("SELECT id FROM assignments WHERE show_id = :id ORDER BY id").param("id", showId)
                 .query(Long.class).list();
         List<Long> waits = new ArrayList<>();
-        int gaveUp = 0;
         long start = System.nanoTime();
         long measureFrom = start + WARM_UP.toNanos();
         long end = measureFrom + RUN.toNanos();
         AtomicInteger joined = new AtomicInteger();
+        AtomicInteger refused = new AtomicInteger();
         try (ExecutorService threads = Executors.newFixedThreadPool(2 * JOINERS_PER_SERVER)) {
             List<Future<?>> joining = new ArrayList<>();
             for (int i = 0; i < 2 * JOINERS_PER_SERVER; i++) {
                 RelayService server = servers.get(i % 2);
                 joining.add(threads.submit(() -> {
                     while (System.nanoTime() < end) {
-                        server.join(showId, "person-" + people.incrementAndGet(), "1");
+                        try {
+                            server.join(showId, "person-" + people.incrementAndGet(), "1");
+                        } catch (PessimisticLockingFailureException e) {
+                            refused.incrementAndGet();
+                            continue;
+                        }
                         if (System.nanoTime() > measureFrom && System.nanoTime() < end) {
                             joined.incrementAndGet();
                         }
@@ -200,7 +206,7 @@ class LockCostLab {
                 try {
                     servers.get(i % 2).cancel(tickets.get(i), buyer);
                 } catch (PessimisticLockingFailureException e) {
-                    gaveUp++;
+                    refused.incrementAndGet();
                 }
                 if (sent > measureFrom) {
                     waits.add(System.nanoTime() - sent);
@@ -212,7 +218,7 @@ class LockCostLab {
         }
         waits.sort(null);
         return new Cost(name, joined.get() / RUN.toSeconds(), waits.get(waits.size() / 2) / 1_000, waits.getLast() / 1_000,
-                waits.size(), gaveUp);
+                waits.size(), refused.get());
     }
 
     private static RelayService server(LabDatabase db, ShowLock lock) {
@@ -222,10 +228,10 @@ class LockCostLab {
     }
 
     private static void report(List<Cost> costs) throws IOException {
-        StringBuilder csv = new StringBuilder("공연 잠금,1초에 받은 등록,취소 하나가 끝나기까지: 중앙값(ms),가장 오래(ms),잰 취소,포기한 취소\n");
+        StringBuilder csv = new StringBuilder("공연 잠금,1초에 받은 등록,취소 하나가 끝나기까지: 중앙값(ms),가장 오래(ms),잰 취소,거절한 요청\n");
         for (Cost cost : costs) {
             csv.append("%s,%d,%.1f,%.1f,%d,%d%n".formatted(cost.lock(), cost.joinsPerSecond(), cost.cancelMedian() / 1e3,
-                    cost.cancelSlowest() / 1e3, cost.cancels(), cost.gaveUp()));
+                    cost.cancelSlowest() / 1e3, cost.cancels(), cost.refused()));
         }
         System.out.println(csv);
         Files.writeString(Path.of("docs/results/cost.csv"), csv);

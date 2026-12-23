@@ -9,12 +9,16 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** 실험 하나가 쓰는 데이터베이스와 그 연결 풀. PostgreSQL 컨테이너는 실험끼리 함께 쓴다. */
+/**
+ * 실험 하나가 쓰는 데이터베이스와 그 연결 풀. PostgreSQL 컨테이너는 실험끼리 함께 쓴다.
+ *
+ * <p>커밋할 때 디스크에 쓰기를 기다리는 것(fsync)은 끄지 않는다. Testcontainers가 기본으로 끄는 것이라, 테스트의 DB와는 다르다.
+ */
 final class LabDatabase implements AutoCloseable {
 
     /** 로그 줄마다 데이터베이스 이름을 적게 해서, 함께 도는 실험끼리 섞이지 않게 센다. 그다음은 트랜잭션 번호다. 아직 아무것도 쓰지 않았으면 0이다. */
     private static final PostgreSQLContainer SERVER = new PostgreSQLContainer(TestcontainersConfiguration.POSTGRES_IMAGE)
-            .withCommand("postgres", "-c", "fsync=off", "-c", "log_line_prefix=%d %x ", "-c", "max_connections=200");
+            .withCommand("postgres", "-c", "log_line_prefix=%d %x ", "-c", "max_connections=200");
 
     static {
         // 생성자에서 켜면 나란히 시작한 실험 둘이 저마다 컨테이너를 켜려 든다.
