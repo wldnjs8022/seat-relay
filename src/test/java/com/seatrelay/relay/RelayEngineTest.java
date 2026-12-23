@@ -196,6 +196,23 @@ class RelayEngineTest {
     }
 
     @Test
+    void joiningAgainAfterTheDeadlineStartsANewPlaceWhetherOrNotTheSweeperHasRun() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        tick(WINDOW);
+
+        // 공유 잠금으로는 만료할 수 없으므로 배타 잠금으로 다시 오라고 한다.
+        assertThat(engine.joinIfFull(show, "kim", now)).isEmpty();
+        Waiting again = engine.join(show, "kim", now);
+
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LAPSED);
+        assertThat(again.id()).isGreaterThan(lee.id());
+        assertThat(again.status()).isEqualTo(WaitingStatus.WAITING);
+        assertThat(openOffer(lee).seatId()).isEqualTo(1);
+    }
+
+    @Test
     void leavingWithAnOfferInHandPassesTheSeatOn() {
         Waiting kim = join("kim");
         Waiting lee = join("lee");

@@ -11,7 +11,7 @@ import java.util.Optional;
  * <p>부르는 쪽은 그 공연의 배타 잠금을 쥐고, 잠근 뒤에 읽은 시각을 {@code now}로 넘긴다. 그래서 여기에는 시계도 잠금도 없고,
  * 한 공연의 일은 한 번에 하나씩 일어난다고 믿어도 된다. {@link #joinIfFull}만 공유 잠금으로 부른다.
  *
- * <p>좌석을 비우거나 줄을 바꾸는 일은 모두 {@link #settle}로 끝난다. 그래서 커밋된 순간마다 "받을 사람이 있는데 비어 있는
+ * <p>좌석을 비우거나 줄을 바꾸는 일은 모두 {@link #offerEmptySeats}로 끝난다. 그래서 커밋된 순간마다 "받을 사람이 있는데 비어 있는
  * 좌석"이 없다. 서버가 죽었다 살아나도 따로 복구할 것이 없는 까닭이다.
  *
  * <p>마감이 지난 제안은 {@link #expireOverdue}가 아직 지나가지 않았어도 만료된 것으로 다룬다. 결과가 스위퍼가 언제 도는지에
@@ -28,7 +28,8 @@ public final class RelayEngine {
     }
 
     /**
-     * 빈 좌석이 없으면 줄에 세운다. 있으면 아무것도 하지 않고 빈 값을 돌려준다. 그때는 배타 잠금으로 {@link #join}을 부른다.
+     * 줄에 세우는 것만으로 끝나면 세운다. 그 밖에 할 일이 있으면(빈 좌석이 있거나, 이 사람이 답하지 않고 넘긴 제안이 남아 있으면)
+     * 아무것도 하지 않고 빈 값을 돌려준다. 그때는 배타 잠금으로 {@link #join}을 부른다.
      *
      * <p>좌석을 비우는 일은 배타 잠금이 있어야 한다. 공유 잠금을 쥔 동안에는 여기서 본 "빈 좌석이 없다"가 커밋할 때까지 맞다.
      */
@@ -37,14 +38,21 @@ public final class RelayEngine {
         if (store.hasEmptySeat(show.id())) {
             return Optional.empty();
         }
-        return Optional.of(store.joinLine(show.id(), userId, now));
+        Waiting waiting = store.joinLine(show.id(), userId, now);
+        return overdueOffer(waiting, now).isPresent() ? Optional.empty() : Optional.of(waiting);
     }
 
-    /** 줄에 세운다. 받을 수 있는 빈 좌석이 있으면 바로 제안한다. */
+    /** 줄에 세운다. 받을 수 있는 빈 좌석이 있으면 바로 제안한다. 이미 서 있으면 그 자리를 그대로 돌려준다. */
     public Waiting join(Show show, String userId, Instant now) {
         requireOpen(show, now);
         Waiting waiting = store.joinLine(show.id(), userId, now);
-        settle(show, now);
+        Optional<Assignment> overdue = overdueOffer(waiting, now);
+        if (overdue.isPresent()) {
+            // 답하지 않고 시간을 넘긴 대기는 스위퍼가 아직 지나가지 않았어도 끝난 것이다. 맨 뒤에 새로 선다.
+            expire(overdue.get(), now);
+            waiting = store.joinLine(show.id(), userId, now);
+        }
+        offerEmptySeats(show, now);
         return waiting(show, waiting.id(), userId);
     }
 
@@ -61,7 +69,7 @@ public final class RelayEngine {
                     store.release(offer, AssignmentStatus.DECLINED, now);
                     store.leaveLine(waitingId, WaitingStatus.LEFT, now);
                 }
-                settle(show, now);
+                offerEmptySeats(show, now);
             }
             case SEATED, LAPSED, LEFT -> {
                 return waiting;
@@ -95,7 +103,7 @@ public final class RelayEngine {
                 requireInTime(offer, now);
                 store.release(offer, AssignmentStatus.DECLINED, now);
                 store.returnToLine(offer.waitingId());
-                settle(show, now);
+                offerEmptySeats(show, now);
             }
             case DECLINED -> {
                 return offer;
@@ -112,7 +120,7 @@ public final class RelayEngine {
         switch (ticket.status()) {
             case CONFIRMED -> {
                 store.release(ticket, AssignmentStatus.CANCELLED, now);
-                settle(show, now);
+                offerEmptySeats(show, now);
             }
             case CANCELLED -> {
                 return ticket;
@@ -130,7 +138,7 @@ public final class RelayEngine {
             expire(offer, now);
         }
         if (!overdue.isEmpty()) {
-            settle(show, now);
+            offerEmptySeats(show, now);
         }
         return overdue.size();
     }
@@ -141,7 +149,7 @@ public final class RelayEngine {
     }
 
     /** 빈 좌석과 받을 수 있는 맨 앞 사람을 짝지어 제안한다. 더 지을 짝이 없을 때까지 되풀이한다. */
-    private void settle(Show show, Instant now) {
+    private void offerEmptySeats(Show show, Instant now) {
         Optional<Instant> expiresAt = window.expiresAt(now, show.offersCloseAt());
         if (expiresAt.isEmpty()) {
             return;
@@ -163,6 +171,13 @@ public final class RelayEngine {
         if (isOverdue(offer, now)) {
             throw expired();
         }
+    }
+
+    /** 답할 차례였는데 마감을 넘긴 제안. */
+    private Optional<Assignment> overdueOffer(Waiting waiting, Instant now) {
+        return waiting.status() == WaitingStatus.OFFERED
+                ? store.findOpenOffer(waiting.id()).filter(offer -> isOverdue(offer, now))
+                : Optional.empty();
     }
 
     private static boolean isOverdue(Assignment offer, Instant now) {
