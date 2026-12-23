@@ -1,18 +1,24 @@
 package com.seatrelay.web;
 
 import com.seatrelay.relay.RelayException;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.TransactionSystemException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 /**
@@ -23,6 +29,27 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 class ApiErrors extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiErrors.class);
+
+    /** 어느 헤더가 왜 잘못됐는지 적는다. 스프링의 기본 답은 "Validation failure"뿐이다. */
+    @Override
+    protected ResponseEntity<Object> handleHandlerMethodValidationException(HandlerMethodValidationException e,
+            HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        e.getBody().setDetail(e.getParameterValidationResults().stream().map(result -> {
+            RequestHeader header = result.getMethodParameter().getParameterAnnotation(RequestHeader.class);
+            String name = header != null ? header.value() : result.getMethodParameter().getParameterName();
+            return name + ": " + result.getResolvableErrors().getFirst().getDefaultMessage();
+        }).collect(Collectors.joining(", ")));
+        return handleExceptionInternal(e, null, headers, status, request);
+    }
+
+    /** 본문의 어느 값이 왜 잘못됐는지 적는다. */
+    @Override
+    protected ResponseEntity<Object> handleMethodArgumentNotValid(MethodArgumentNotValidException e, HttpHeaders headers,
+            HttpStatusCode status, WebRequest request) {
+        e.getBody().setDetail(e.getFieldErrors().stream().map(error -> error.getField() + ": " + error.getDefaultMessage())
+                .collect(Collectors.joining(", ")));
+        return handleExceptionInternal(e, null, headers, status, request);
+    }
 
     @ExceptionHandler
     ProblemDetail refused(RelayException e) {

@@ -7,6 +7,7 @@ import com.seatrelay.service.RelayService;
 import com.seatrelay.store.BoardReader;
 import com.seatrelay.store.BoardReader.Place;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,6 +30,8 @@ import org.springframework.web.bind.annotation.RestController;
 class RelayController {
 
     private static final String USER = "X-User-Id";
+    /** 헤더에는 영문과 숫자만 안전하게 실린다. 한글을 그대로 보내면 깨진 글자로 읽혀서, 받지 않으면 깨진 이름이 줄에 선다. */
+    private static final String NAME = "[A-Za-z0-9_-]{1,40}";
     private static final String KEY = "Idempotency-Key";
 
     private final RelayService relay;
@@ -40,35 +43,35 @@ class RelayController {
     }
 
     @PostMapping("/shows/{showId}/waitings")
-    Place join(@PathVariable long showId, @RequestHeader(USER) @NotBlank @Size(max = 40) String userId,
+    Place join(@PathVariable long showId, @RequestHeader(USER) @Pattern(regexp = NAME) String userId,
             @RequestHeader(KEY) @NotBlank @Size(max = 64) String requestId) {
         return place(relay.join(showId, userId, requestId).id(), userId);
     }
 
     @GetMapping("/waitings/{waitingId}")
-    Place place(@PathVariable long waitingId, @RequestHeader(USER) @NotBlank @Size(max = 40) String userId) {
+    Place place(@PathVariable long waitingId, @RequestHeader(USER) @Pattern(regexp = NAME) String userId) {
         return boards.place(waitingId, userId)
                 .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "대기를 찾을 수 없습니다."));
     }
 
     @DeleteMapping("/waitings/{waitingId}")
-    Place leave(@PathVariable long waitingId, @RequestHeader(USER) @NotBlank @Size(max = 40) String userId) {
+    Place leave(@PathVariable long waitingId, @RequestHeader(USER) @Pattern(regexp = NAME) String userId) {
         relay.leave(waitingId, userId);
         return place(waitingId, userId);
     }
 
     @PostMapping("/assignments/{assignmentId}/accept")
-    Assignment accept(@PathVariable long assignmentId, @RequestHeader(USER) @NotBlank @Size(max = 40) String userId) {
+    Assignment accept(@PathVariable long assignmentId, @RequestHeader(USER) @Pattern(regexp = NAME) String userId) {
         return relay.accept(assignmentId, userId);
     }
 
     @PostMapping("/assignments/{assignmentId}/decline")
-    Assignment decline(@PathVariable long assignmentId, @RequestHeader(USER) @NotBlank @Size(max = 40) String userId) {
+    Assignment decline(@PathVariable long assignmentId, @RequestHeader(USER) @Pattern(regexp = NAME) String userId) {
         return relay.decline(assignmentId, userId);
     }
 
     @PostMapping("/assignments/{assignmentId}/cancel")
-    Assignment cancel(@PathVariable long assignmentId, @RequestHeader(USER) @NotBlank @Size(max = 40) String userId) {
+    Assignment cancel(@PathVariable long assignmentId, @RequestHeader(USER) @Pattern(regexp = NAME) String userId) {
         return relay.cancel(assignmentId, userId);
     }
 }

@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 
 import com.jayway.jsonpath.JsonPath;
 import com.seatrelay.IntegrationTest;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -153,6 +154,17 @@ class ApiTest {
         assertThat(post("/api/shows", null, "{")).hasStatus(400);
     }
 
+    @Test
+    void aRefusedRequestSaysWhichValueIsWrong() {
+        // 헤더의 글자는 한 바이트가 한 글자로 읽힌다. "김"을 그대로 보내면 이렇게 도착한다.
+        String garbled = new String("김지원".getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);
+
+        assertThat(this.<String>read(postJoin(showId, garbled, "1"), 400, "$.detail")).startsWith("X-User-Id: ");
+        assertThat(this.<String>read(post("/api/shows", null, """
+                {"title": "겨울 공연", "rows": 0, "seatsPerRow": 2, "closesInMinutes": 60}"""), 400, "$.detail"))
+                .startsWith("rows: ");
+    }
+
     private int join(String userId) {
         return read(postJoin(showId, userId, UUID.randomUUID().toString()), 200, "$.waitingId");
     }
@@ -202,7 +214,7 @@ class ApiTest {
     private static <T> T read(MvcTestResult result, int status, String path) {
         assertThat(result).hasStatus(status);
         try {
-            return JsonPath.read(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8), path);
+            return JsonPath.read(result.getResponse().getContentAsString(StandardCharsets.UTF_8), path);
         } catch (java.io.UnsupportedEncodingException e) {
             throw new IllegalStateException(e);
         }
