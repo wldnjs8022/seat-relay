@@ -11,10 +11,5 @@ public enum WaitingStatus {
     /** 시간 안에 답이 없어 줄에서 빠졌다. */
     LAPSED,
     /** 스스로 나갔거나, 마지막 제안을 거절했다. */
-    LEFT;
-
-    /** 아직 줄에 있는가. 한 사람은 한 공연에 살아 있는 대기를 하나만 가진다. */
-    public boolean isLive() {
-        return this == WAITING || this == OFFERED;
-    }
+    LEFT
 }

@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 
 class RelayPropertiesTest {
 
-    /** 스위퍼가 이보다 뜸하면 찾는 제안마다 서버가 멈췄던 것으로 보고 시간을 새로 주게 된다. */
+    /** 스위퍼가 뜸하면 서버가 멈춘 적이 없는데도 마감을 10초 넘게 지나 발견하는 제안이 생긴다. */
     @Test
     void aSweeperThatRunsTooSeldomIsRefused() {
         assertThatNoException().isThrownBy(() -> sweepingEvery(Duration.ofSeconds(5)));

@@ -173,7 +173,7 @@ class StormTest {
                 return;
             }
             Waiting mine = now.waitings().stream()
-                    .filter(waiting -> waiting.userId().equals(userId) && waiting.status().isLive()).findFirst()
+                    .filter(waiting -> waiting.userId().equals(userId) && waiting.endedAt() == null).findFirst()
                     .orElse(null);
             if (mine == null) {
                 relay.join(showId, userId, UUID.randomUUID().toString());

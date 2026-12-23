@@ -1,5 +1,5 @@
-# docker compose up 뒤 http://localhost:8090 을 연다. 서버를 직접 고쳐 가며 볼 때는 DB만 띄운다.
-#   docker compose up -d db && ./gradlew bootRun
+# docker compose up 뒤 http://localhost:8090 을 연다. 서버를 직접 고쳐 가며 볼 때는 DB만 띄우고, 답할 시간은 아래와 같이 짧게 준다.
+#   docker compose up -d db && RELAY_OFFER_WINDOW_MIN=8s RELAY_OFFER_WINDOW_MAX=15s ./gradlew bootRun
 name: seat-relay
 
 x-app: &app

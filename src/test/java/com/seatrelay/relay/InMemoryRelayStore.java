@@ -94,7 +94,7 @@ public class InMemoryRelayStore implements RelayStore {
     @Override
     public Optional<Waiting> findLive(long showId, String userId) {
         return waitings.values().stream()
-                .filter(waiting -> waiting.userId().equals(userId) && waiting.status().isLive()).findFirst();
+                .filter(waiting -> waiting.userId().equals(userId) && waiting.endedAt() == null).findFirst();
     }
 
     @Override

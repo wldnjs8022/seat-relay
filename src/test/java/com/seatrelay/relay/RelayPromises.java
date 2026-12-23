@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -23,6 +24,9 @@ import java.util.stream.Collectors;
  * 트랜잭션이 한 일은 시각이 모두 같으므로, 시각이 같은 일은 한꺼번에 일어난 것으로 다룬다.
  */
 public final class RelayPromises {
+
+    /** 좌석을 쥐고 있는 배정의 상태. */
+    private static final Set<AssignmentStatus> HOLDING = EnumSet.of(AssignmentStatus.OFFERED, AssignmentStatus.CONFIRMED);
 
     private final RelaySnapshot snapshot;
     private final Duration minWindow;
@@ -79,7 +83,7 @@ public final class RelayPromises {
         Map<Long, List<Assignment>> bySeat = groupBy(snapshot.assignments(), Assignment::seatId);
         for (RelaySnapshot.Seat seat : snapshot.seats()) {
             List<Assignment> history = bySeat.getOrDefault(seat.id(), List.of());
-            long live = history.stream().filter(assignment -> assignment.status().holdsSeat()).count();
+            long live = history.stream().filter(assignment -> HOLDING.contains(assignment.status())).count();
             if (live > 1) {
                 broken.add("P1 seat " + seat.id() + " has " + live + " live assignments");
             }

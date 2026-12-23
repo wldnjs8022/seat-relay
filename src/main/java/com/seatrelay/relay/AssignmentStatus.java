@@ -11,10 +11,5 @@ public enum AssignmentStatus {
     /** 답할 시간이 지났다. */
     EXPIRED,
     /** 확정된 예매를 취소했다. */
-    CANCELLED;
-
-    /** 좌석을 쥐고 있는가. 좌석 하나에 이런 배정은 하나뿐이다. */
-    public boolean holdsSeat() {
-        return this == OFFERED || this == CONFIRMED;
-    }
+    CANCELLED
 }
