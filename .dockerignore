@@ -1,5 +1,6 @@
-.git
-.gradle
-build
-docs
-src/test
+*
+!gradlew
+!gradle
+!settings.gradle
+!build.gradle
+!src/main

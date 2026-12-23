@@ -11,6 +11,17 @@ spring:
     url: jdbc:postgresql://localhost:5434/relay
     username: relay
     password: relay
+    hikari:
+      maximum-pool-size: 20
+      # 빈 연결을 이만큼(밀리초) 기다려도 없으면 503으로 답한다.
+      connection-timeout: 3000
+      data-source-properties:
+        # 살아 있지만 멈춘 서버가 공연 잠금을 쥐고 있지 못하게 한다. DB가 그 연결을 끊으면 잠금도 풀린다.
+        # 잠금을 기다리는 쪽은 그보다 오래 기다려야 남은 서버가 이어받는다.
+        options: -c idle_in_transaction_session_timeout=2s -c lock_timeout=5s
+        # DB가 답하지 않을 때 영영 기다리지 않는다(초).
+        connectTimeout: 3
+        socketTimeout: 10
 
 management:
   endpoints:
@@ -19,6 +30,8 @@ management:
         include: health
 
 relay:
+  # 응답 헤더 X-Served-By에 적힌다. 컨테이너에서는 호스트 이름(app-1, app-2)이다.
+  server-name: ${HOSTNAME:local}
   # 한 사람에게 답할 시간. min(max(남은 시간 / rounds, min), max)이다. rounds가 1이면 늘 max다.
   offer-window:
     min: 1m
