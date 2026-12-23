@@ -1,0 +1,99 @@
+package com.seatrelay.service;
+
+import com.seatrelay.relay.Assignment;
+import com.seatrelay.relay.RelayEngine;
+import com.seatrelay.relay.RelayException;
+import com.seatrelay.relay.RelayException.Code;
+import com.seatrelay.relay.RelayStore;
+import com.seatrelay.relay.Show;
+import com.seatrelay.relay.Waiting;
+import com.seatrelay.store.ShowLock;
+import com.seatrelay.store.ShowStore;
+import com.seatrelay.store.ShowStore.ShowAt;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.function.BiFunction;
+import java.util.function.LongConsumer;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 규칙({@link RelayEngine})을 트랜잭션, 공연 잠금, DB 시각 안에서 돌린다.
+ *
+ * <p>순서가 중요하다. 트랜잭션을 열고, 공연을 잠그고, 그 뒤에 시각과 상태를 읽는다. 잠그기 전에 읽은 것은 쓰지 않는다. 배정과
+ * 대기의 공연 번호는 바뀌지 않으므로 어느 공연을 잠글지는 먼저 읽어도 된다.
+ */
+@Service
+public class RelayService {
+
+    private final RelayEngine engine;
+    private final RelayStore store;
+    private final ShowStore shows;
+    private final ShowLock lock;
+    private final TransactionTemplate transaction;
+
+    public RelayService(RelayStore store, ShowStore shows, ShowLock lock, RelayProperties properties,
+            PlatformTransactionManager transactionManager) {
+        this.engine = new RelayEngine(store, properties.offerWindow());
+        this.store = store;
+        this.shows = shows;
+        this.lock = lock;
+        this.transaction = new TransactionTemplate(transactionManager);
+        // REPEATABLE READ면 잠금을 기다리기 전의 스냅숏으로 읽어서 앞사람이 커밋한 것을 못 본다.
+        this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    public Waiting join(long showId, String userId) {
+        Optional<Waiting> joined =
+                locked(showId, lock::shared, (show, now) -> engine.joinIfFull(show, userId, now));
+        // 빈 좌석이 있으면 공유 잠금을 놓고 배타 잠금으로 처음부터 다시 한다. 쥔 채로 올리면 둘이 서로를 기다린다.
+        return joined.orElseGet(
+                () -> locked(showId, lock::exclusive, (show, now) -> engine.join(show, userId, now)));
+    }
+
+    public Waiting leave(long waitingId, String userId) {
+        return locked(showOfWaiting(waitingId), lock::exclusive,
+                (show, now) -> engine.leave(show, waitingId, userId, now));
+    }
+
+    public Assignment accept(long assignmentId, String userId) {
+        return locked(showOfAssignment(assignmentId), lock::exclusive,
+                (show, now) -> engine.accept(show, assignmentId, userId, now));
+    }
+
+    public Assignment decline(long assignmentId, String userId) {
+        return locked(showOfAssignment(assignmentId), lock::exclusive,
+                (show, now) -> engine.decline(show, assignmentId, userId, now));
+    }
+
+    public Assignment cancel(long assignmentId, String userId) {
+        return locked(showOfAssignment(assignmentId), lock::exclusive,
+                (show, now) -> engine.cancel(show, assignmentId, userId, now));
+    }
+
+    /** 마감이 지난 제안을 {@code limit}개까지 만료하고 다음 사람에게 넘긴다. 만료한 수를 돌려준다. */
+    public int expireOverdue(long showId, int limit) {
+        return locked(showId, lock::exclusive, (show, now) -> engine.expireOverdue(show, now, limit));
+    }
+
+    private <T> T locked(long showId, LongConsumer lockMode, BiFunction<Show, Instant, T> work) {
+        return transaction.execute(status -> {
+            lockMode.accept(showId);
+            ShowAt at = shows.findWithDbTime(showId)
+                    .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "공연을 찾을 수 없습니다."));
+            return work.apply(at.show(), at.now());
+        });
+    }
+
+    private long showOfWaiting(long waitingId) {
+        return store.findWaiting(waitingId).map(Waiting::showId)
+                .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "대기를 찾을 수 없습니다."));
+    }
+
+    private long showOfAssignment(long assignmentId) {
+        return store.findAssignment(assignmentId).map(Assignment::showId)
+                .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "제안이나 예매를 찾을 수 없습니다."));
+    }
+}

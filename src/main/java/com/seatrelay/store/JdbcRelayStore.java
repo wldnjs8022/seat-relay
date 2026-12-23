@@ -1,0 +1,222 @@
+package com.seatrelay.store;
+
+import com.seatrelay.relay.Assignment;
+import com.seatrelay.relay.AssignmentStatus;
+import com.seatrelay.relay.Match;
+import com.seatrelay.relay.RelayStore;
+import com.seatrelay.relay.Waiting;
+import com.seatrelay.relay.WaitingStatus;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.core.simple.JdbcClient.StatementSpec;
+import org.springframework.stereotype.Repository;
+
+/**
+ * PostgreSQL 저장소. 부르는 쪽이 이미 공연 잠금({@link ShowLock})을 쥐고 있으므로 행을 따로 잠그지 않는다.
+ *
+ * <p>상태를 바꾸는 UPDATE에는 모두 지금 상태를 조건으로 단다. 공연 잠금이 있으면 늘 맞는 조건이지만, 잠금을 잊은 코드가 생겼을
+ * 때 남의 결과를 조용히 덮어쓰지 않고 실패하게 한다.
+ */
+@Repository
+public class JdbcRelayStore implements RelayStore {
+
+    private final JdbcClient jdbc;
+
+    public JdbcRelayStore(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    @Override
+    public Optional<Waiting> findWaiting(long waitingId) {
+        return jdbc.sql("SELECT * FROM waitings WHERE id = :id")
+                .param("id", waitingId)
+                .query(JdbcRelayStore::waiting)
+                .optional();
+    }
+
+    @Override
+    public Optional<Assignment> findAssignment(long assignmentId) {
+        return jdbc.sql("SELECT * FROM assignments WHERE id = :id")
+                .param("id", assignmentId)
+                .query(JdbcRelayStore::assignment)
+                .optional();
+    }
+
+    @Override
+    public Optional<Assignment> findOpenOffer(long waitingId) {
+        return jdbc.sql("SELECT * FROM assignments WHERE waiting_id = :waitingId AND status = 'OFFERED'")
+                .param("waitingId", waitingId)
+                .query(JdbcRelayStore::assignment)
+                .optional();
+    }
+
+    @Override
+    public List<Assignment> findOverdueOffers(long showId, Instant now, int limit) {
+        return jdbc.sql("""
+                        SELECT * FROM assignments
+                        WHERE show_id = :showId AND status = 'OFFERED' AND expires_at <= :now
+                        ORDER BY expires_at, id
+                        LIMIT :limit
+                        """)
+                .param("showId", showId)
+                .param("now", utc(now))
+                .param("limit", limit)
+                .query(JdbcRelayStore::assignment)
+                .list();
+    }
+
+    @Override
+    public boolean hasEmptySeat(long showId) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM seats WHERE show_id = :showId AND empty_since IS NOT NULL)")
+                .param("showId", showId)
+                .query(Boolean.class)
+                .single();
+    }
+
+    @Override
+    public Waiting joinLine(long showId, String userId, Instant now) {
+        // 같은 사람의 등록 둘이 겹치면(버튼 두 번 누르기) 뒤의 것은 앞의 것이 커밋하기를 기다렸다가 아무것도 넣지 않는다.
+        Optional<Waiting> joined = jdbc.sql("""
+                        INSERT INTO waitings (show_id, user_id, status, joined_at)
+                        VALUES (:showId, :userId, 'WAITING', :now)
+                        ON CONFLICT (show_id, user_id) WHERE status IN ('WAITING', 'OFFERED') DO NOTHING
+                        RETURNING *
+                        """)
+                .param("showId", showId)
+                .param("userId", userId)
+                .param("now", utc(now))
+                .query(JdbcRelayStore::waiting)
+                .optional();
+        return joined.orElseGet(() -> findLiveWaiting(showId, userId));
+    }
+
+    private Waiting findLiveWaiting(long showId, String userId) {
+        return jdbc.sql("""
+                        SELECT * FROM waitings
+                        WHERE show_id = :showId AND user_id = :userId AND status IN ('WAITING', 'OFFERED')
+                        """)
+                .param("showId", showId)
+                .param("userId", userId)
+                .query(JdbcRelayStore::waiting)
+                .single();
+    }
+
+    @Override
+    public Optional<Match> nextMatch(long showId) {
+        return jdbc.sql("""
+                        SELECT s.id AS seat_id, w.*
+                        FROM seats s
+                        CROSS JOIN LATERAL (
+                            SELECT * FROM waitings w
+                            WHERE w.show_id = s.show_id AND w.status = 'WAITING'
+                              AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.waiting_id = w.id AND a.seat_id = s.id)
+                            ORDER BY w.id
+                            LIMIT 1
+                        ) w
+                        WHERE s.show_id = :showId AND s.empty_since IS NOT NULL
+                        ORDER BY w.id, s.empty_since, s.id
+                        LIMIT 1
+                        """)
+                .param("showId", showId)
+                .query((rs, row) -> new Match(rs.getLong("seat_id"), waiting(rs, row)))
+                .optional();
+    }
+
+    @Override
+    public void offer(Match match, Instant now, Instant expiresAt) {
+        Waiting waiting = match.waiting();
+        changeOne(jdbc.sql("UPDATE seats SET empty_since = NULL WHERE id = :seatId AND empty_since IS NOT NULL")
+                .param("seatId", match.seatId()));
+        changeOne(jdbc.sql("UPDATE waitings SET status = 'OFFERED' WHERE id = :waitingId AND status = 'WAITING'")
+                .param("waitingId", waiting.id()));
+        changeOne(jdbc.sql("""
+                        INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
+                        VALUES (:showId, :seatId, :waitingId, :userId, 'OFFERED', :now, :expiresAt)
+                        """)
+                .param("showId", waiting.showId())
+                .param("seatId", match.seatId())
+                .param("waitingId", waiting.id())
+                .param("userId", waiting.userId())
+                .param("now", utc(now))
+                .param("expiresAt", utc(expiresAt)));
+    }
+
+    @Override
+    public void confirm(Assignment offer, Instant now) {
+        changeOne(jdbc.sql("""
+                        UPDATE assignments SET status = 'CONFIRMED', confirmed_at = :now
+                        WHERE id = :id AND status = 'OFFERED'
+                        """)
+                .param("id", offer.id())
+                .param("now", utc(now)));
+        leaveLine(offer.waitingId(), WaitingStatus.SEATED, now);
+    }
+
+    @Override
+    public void release(Assignment assignment, AssignmentStatus endedAs, Instant now) {
+        changeOne(jdbc.sql("""
+                        UPDATE assignments SET status = :endedAs, ended_at = :now
+                        WHERE id = :id AND status = :status
+                        """)
+                .param("id", assignment.id())
+                .param("status", assignment.status().name())
+                .param("endedAs", endedAs.name())
+                .param("now", utc(now)));
+        changeOne(jdbc.sql("UPDATE seats SET empty_since = :now WHERE id = :seatId AND empty_since IS NULL")
+                .param("seatId", assignment.seatId())
+                .param("now", utc(now)));
+    }
+
+    @Override
+    public void returnToLine(long waitingId) {
+        changeOne(jdbc.sql("UPDATE waitings SET status = 'WAITING' WHERE id = :id AND status = 'OFFERED'")
+                .param("id", waitingId));
+    }
+
+    @Override
+    public void leaveLine(long waitingId, WaitingStatus endedAs, Instant now) {
+        changeOne(jdbc.sql("""
+                        UPDATE waitings SET status = :endedAs, ended_at = :now
+                        WHERE id = :id AND status IN ('WAITING', 'OFFERED')
+                        """)
+                .param("id", waitingId)
+                .param("endedAs", endedAs.name())
+                .param("now", utc(now)));
+    }
+
+    private static void changeOne(StatementSpec statement) {
+        int changed = statement.update();
+        if (changed != 1) {
+            throw new IllegalStateException("Expected to change exactly one row but changed " + changed
+                    + "; the show lock was probably not held");
+        }
+    }
+
+    static Waiting waiting(ResultSet rs, int row) throws SQLException {
+        return new Waiting(rs.getLong("id"), rs.getLong("show_id"), rs.getString("user_id"),
+                WaitingStatus.valueOf(rs.getString("status")), instant(rs, "joined_at"), instant(rs, "ended_at"));
+    }
+
+    static Assignment assignment(ResultSet rs, int row) throws SQLException {
+        return new Assignment(rs.getLong("id"), rs.getLong("show_id"), rs.getLong("seat_id"),
+                rs.getObject("waiting_id", Long.class), rs.getString("user_id"),
+                AssignmentStatus.valueOf(rs.getString("status")), instant(rs, "offered_at"), instant(rs, "expires_at"),
+                instant(rs, "confirmed_at"), instant(rs, "ended_at"));
+    }
+
+    static Instant instant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime value = rs.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+
+    /** PostgreSQL 드라이버는 Instant를 바로 받지 않는다. */
+    static OffsetDateTime utc(Instant instant) {
+        return instant.atOffset(ZoneOffset.UTC);
+    }
+}
