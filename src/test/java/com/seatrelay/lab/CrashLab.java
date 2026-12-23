@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.seatrelay.SeatRelayApplication;
+import com.seatrelay.lab.LabDatabase.Cut;
 import com.seatrelay.relay.Assignment;
 import com.seatrelay.relay.AssignmentStatus;
 import com.seatrelay.relay.RelayPromises;
@@ -83,14 +84,14 @@ class CrashLab {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     /**
-     * @param cutByKills 죽는 순간 열려 있던 트랜잭션. 0에 가깝다면 아무 일도 안 하는 서버를 죽인 것이다.
+     * @param cutByKills 죽는 순간 열려 있던 트랜잭션. 언제 죽는지는 우연이라 적을 수도 있다. SQL 사이의 모든 틈은 CrashAtEverySqlTest가 본다
      * @param forgotten "됐다"고 답했는데 표에 없는 일
      * @param twice 한 번 신청했는데 줄에 두 번 선 사람
      * @param stuck 마감이 지난 채 아무도 넘기지 않는 좌석
      * @param prolonged 10초 넘게 늦게 발견되어 답할 시간을 새로 받은 제안. 넘기기까지 걸린 시간으로는 드러나지 않는다
      * @param errors 503이 아닌 5xx. 다시 보내라는 답이 아니라 서버의 결함이다
      */
-    private record Tally(String name, int kills, long cutByKills, int freezes, long cutByFreezes, int answered, int retried,
+    private record Tally(String name, int kills, Cut cutByKills, int freezes, Cut cutByFreezes, int answered, int retried,
             int broken, int forgotten, int twice, int stuck, int prolonged, int errors, Map<String, Long> longestHandOver) {
     }
 
@@ -287,7 +288,6 @@ class CrashLab {
         assertThat(relay.stuck()).isZero();
         assertThat(relay.prolonged()).isZero();
         assertThat(relay.errors()).isZero();
-        assertThat(relay.cutByKills()).isGreaterThan(relay.kills() / 2);
         // 둘 다 죽였을 때는 살아 있는 서버가 없으므로 약속한 시간을 묻지 않는다.
         assertThat(relay.longestHandOver()).hasEntrySatisfying(KILL_ONE, slowest -> assertThat(slowest).isLessThan(HAND_OVER_MILLIS))
                 .hasEntrySatisfying(FREEZE_ONE, slowest -> assertThat(slowest).isLessThan(HAND_OVER_MILLIS));
@@ -347,18 +347,19 @@ class CrashLab {
         // 한 사람은 한 번만 신청한다. 다시 보낸 것은 같은 신청이다.
         int twice = db.jdbc.sql("SELECT count(*) FROM (SELECT 1 FROM waitings GROUP BY user_id HAVING count(*) > 1) t")
                 .query(Integer.class).single();
-        return new Tally(name, chaos.kills, db.transactionsCutByKills(), chaos.freezes, db.transactionsCutByFreezes(),
+        return new Tally(name, chaos.kills, db.cutByKills(), chaos.freezes, db.cutByFreezes(),
                 crowd.promises.size(), crowd.retries.get(), broken.size(), (int) forgotten, twice, stuck, prolonged,
                 crowd.errors.get(), longestHandOver);
     }
 
     private static void report(List<Tally> tallies) throws IOException {
-        StringBuilder csv = new StringBuilder("방법,kill -9,그때 끊긴 트랜잭션,kill -STOP,그때 끊긴 트랜잭션,됐다고 답한 요청,"
+        StringBuilder csv = new StringBuilder("방법,kill -9,그때 끊긴 트랜잭션,그 가운데 이미 쓴 것,kill -STOP,그때 끊긴 트랜잭션,그 가운데 이미 쓴 것,됐다고 답한 요청,"
                 + "다시 보낸 요청,어긴 약속,답과 다른 결과,줄에 두 번 선 사람,묶인 좌석(24석 가운데),시간을 새로 받은 제안,503이 아닌 오류,"
                 + "넘기기까지 가장 오래(ms): 평소,하나를 죽였을 때,하나를 멈췄을 때,둘 다 죽였을 때\n");
         for (Tally tally : tallies) {
-            csv.append(String.join(",", tally.name(), "" + tally.kills(), "" + tally.cutByKills(), "" + tally.freezes(),
-                    "" + tally.cutByFreezes(), "" + tally.answered(), "" + tally.retried(), "" + tally.broken(),
+            csv.append(String.join(",", tally.name(), "" + tally.kills(), "" + tally.cutByKills().open(),
+                    "" + tally.cutByKills().written(), "" + tally.freezes(), "" + tally.cutByFreezes().open(),
+                    "" + tally.cutByFreezes().written(), "" + tally.answered(), "" + tally.retried(), "" + tally.broken(),
                     "" + tally.forgotten(), "" + tally.twice(), "" + tally.stuck(), "" + tally.prolonged(), "" + tally.errors(),
                     "" + tally.longestHandOver().get(CALM),
                     "" + tally.longestHandOver().get(KILL_ONE), "" + tally.longestHandOver().get(FREEZE_ONE),

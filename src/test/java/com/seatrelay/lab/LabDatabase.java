@@ -12,9 +12,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /** 실험 하나가 쓰는 데이터베이스와 그 연결 풀. PostgreSQL 컨테이너는 실험끼리 함께 쓴다. */
 final class LabDatabase implements AutoCloseable {
 
-    /** 로그 줄마다 데이터베이스 이름을 적게 해서, 함께 도는 실험끼리 섞이지 않게 센다. */
+    /** 로그 줄마다 데이터베이스 이름을 적게 해서, 함께 도는 실험끼리 섞이지 않게 센다. 그다음은 트랜잭션 번호다. 아직 아무것도 쓰지 않았으면 0이다. */
     private static final PostgreSQLContainer SERVER = new PostgreSQLContainer(TestcontainersConfiguration.POSTGRES_IMAGE)
-            .withCommand("postgres", "-c", "fsync=off", "-c", "log_line_prefix=%d ", "-c", "max_connections=200");
+            .withCommand("postgres", "-c", "fsync=off", "-c", "log_line_prefix=%d %x ", "-c", "max_connections=200");
 
     /** 판을 차리고 끝난 뒤 표를 읽는 데 쓴다. */
     final JdbcClient jdbc;
@@ -48,18 +48,29 @@ final class LabDatabase implements AutoCloseable {
         serviceTransactions = new JdbcTransactionManager(service);
     }
 
-    /** 트랜잭션을 연 채 멈춰서 DB가 끊은 연결의 수. */
-    long transactionsCutByFreezes() {
-        return logged("due to idle-in-transaction timeout");
+    /**
+     * DB가 되돌린 트랜잭션.
+     *
+     * @param open 열려 있던 것 모두
+     * @param written 그 가운데 이미 무언가를 쓴 것
+     */
+    record Cut(long open, long written) {
     }
 
-    /** 트랜잭션을 연 채 죽어서 DB가 되돌린 연결의 수. 하나도 없다면 죽인 것이 아무것도 시험하지 못했다. */
-    long transactionsCutByKills() {
-        return logged("unexpected EOF on client connection with an open transaction");
+    /** 트랜잭션을 연 채 멈춰서 DB가 연결을 끊은 것. */
+    Cut cutByFreezes() {
+        return cut("due to idle-in-transaction timeout");
     }
 
-    private long logged(String message) {
-        return SERVER.getLogs().lines().filter(line -> line.startsWith(name + " ") && line.contains(message)).count();
+    /** 트랜잭션을 연 채 프로세스가 죽은 것. */
+    Cut cutByKills() {
+        return cut("unexpected EOF on client connection with an open transaction");
+    }
+
+    private Cut cut(String message) {
+        List<String> lines =
+                SERVER.getLogs().lines().filter(line -> line.startsWith(name + " ") && line.contains(message)).toList();
+        return new Cut(lines.size(), lines.stream().filter(line -> !line.startsWith(name + " 0 ")).count());
     }
 
     /** 배정 표의 CHECK와 유니크 인덱스를 뺀다. 약속을 어기는 구현이 무엇을 어기는지 끝까지 보려는 것이다. */
