@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -35,19 +38,22 @@ class ShowGateTest {
 
     /** 새치기를 두면, 등록이 끊이지 않는 동안 취소는 문이 통째로 비는 때를 만나지 못한다. */
     @Test
-    void whoeverComesLaterDoesNotSlipInAheadOfSomeoneWaiting() {
-        ShowGate patient = new ShowGate(Duration.ofMillis(500));
+    void whoeverComesLaterDoesNotSlipInAheadOfSomeoneWaiting() throws Exception {
+        ShowGate patient = new ShowGate(Duration.ofSeconds(10));
+        FutureTask<String> cancelling = new FutureTask<>(() -> patient.alone(SHOW, () -> "cancelled"));
+        FutureTask<String> joining = new FutureTask<>(() -> patient.together(SHOW, () -> "joined"));
+
         patient.together(SHOW, () -> {
-            Thread cancelling = Thread.ofPlatform().start(() -> assertBusy(() -> patient.alone(SHOW, () -> "alone")));
-            await().pollInterval(Duration.ofMillis(5)).until(() -> cancelling.getState() == Thread.State.TIMED_WAITING);
-
-            long since = System.nanoTime();
-            patient.together(SHOW, () -> "joined later");
-
-            assertThat(Duration.ofNanos(System.nanoTime() - since)).as("until the one waiting gave up")
-                    .isGreaterThan(Duration.ofMillis(100));
+            Thread first = Thread.ofPlatform().start(cancelling);
+            await().pollInterval(Duration.ofMillis(5)).until(() -> first.getState() == Thread.State.TIMED_WAITING);
+            Thread.ofPlatform().start(joining);
+            // 자리가 넷이나 비었어도, 먼저 온 취소가 기다리고 있으면 들어가지 못한다.
+            assertThatExceptionOfType(TimeoutException.class).isThrownBy(() -> joining.get(200, TimeUnit.MILLISECONDS));
             return "done";
         });
+
+        assertThat(cancelling.get()).isEqualTo("cancelled");
+        assertThat(joining.get()).isEqualTo("joined");
     }
 
     @Test
