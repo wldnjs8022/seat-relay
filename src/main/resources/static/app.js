@@ -342,6 +342,7 @@ async function join(userId) {
 function remaining(ms) {
   if (ms <= 0) return '0:00';
   const seconds = Math.ceil(ms / 1000);
+  if (seconds >= 86400) return `${Math.floor(seconds / 86400)}일 ${Math.floor(seconds % 86400 / 3600)}시간`;
   if (seconds >= 3600) return `${Math.floor(seconds / 3600)}시간 ${Math.floor(seconds % 3600 / 60)}분`;
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
@@ -363,7 +364,8 @@ function tick() {
     node.textContent = remaining(Date.parse(node.dataset.expiresAt) - at - MARGIN_MS);
   }
   const close = Date.parse(state.board.show.offersCloseAt) - at;
-  $('close-in').textContent = close > 0 ? remaining(close) : '지났습니다';
+  $('close-label').textContent = close > 0 ? '제안 마감까지' : '제안 마감이 지났습니다';
+  $('close-in').textContent = close > 0 ? remaining(close) : '';
 }
 setInterval(tick, 200);
 
