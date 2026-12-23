@@ -211,7 +211,8 @@ class RelayServiceTest {
 
         assertThat(frozenIsCutOff).isPositive().isLessThan(lockWait).isLessThan(RelayService.PATIENCE);
         assertThat(dbLimit("transaction_timeout")).isGreaterThan(lockWait);
-        assertThat(RelayService.PATIENCE.plus(connectionWait).plus(lockWait))
+        // 나가기는 연결을 세 번 빌린다. 어느 공연인지 찾을 때, 고칠 때, 답에 적을 것을 읽을 때다.
+        assertThat(RelayService.PATIENCE.plus(lockWait).plus(connectionWait.multipliedBy(3)))
                 .isLessThan(Duration.ofSeconds(Long.parseLong(proxy.group(1))));
     }
 
