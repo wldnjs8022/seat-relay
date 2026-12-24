@@ -1,6 +1,7 @@
 package com.seatrelay.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assumptions.assumeThat;
 import static org.awaitility.Awaitility.await;
 
 import com.seatrelay.FreshDatabase;
@@ -19,7 +20,9 @@ import com.seatrelay.store.ShowStore;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Queue;
 import java.util.SplittableRandom;
@@ -102,6 +105,7 @@ class StormTest {
             List<Long> shows = IntStream.range(0, SHOWS).mapToObj(i -> new ShowStore(jdbc)
                     .createSoldOut("storm " + i, Instant.now().plus(Duration.ofHours(1)), 1, 5)).toList();
 
+            Duration clock = dbClock(jdbc);
             AtomicBoolean over = new AtomicBoolean();
             List<Future<?>> running = new ArrayList<>();
             for (Server server : List.of(one, two)) {
@@ -139,6 +143,9 @@ class StormTest {
 
             assertThat(one.sweepErrors).isEmpty();
             assertThat(two.sweepErrors).isEmpty();
+            // 맥의 Docker는 컨테이너의 시계를 30초마다 맥의 시계에 맞춘다. 폭풍 도중에 시계가 뒤로 갔으면 지킨 약속도 어긴 것으로 보일 수
+            // 있어서 따지지 않고 건너뛴다. 평소에는 맞춰도 1ms쯤 움직인다.
+            assumeThat(dbClock(jdbc)).as("the clock of the DB").isGreaterThan(clock.minusMillis(2));
             for (long showId : shows) {
                 RelaySnapshot after = JdbcSnapshots.read(jdbc, showId);
                 assertThat(RelayPromises.broken(after, WINDOW)).isEmpty();
@@ -146,6 +153,16 @@ class StormTest {
                 assertThat(RelayPromises.prolonged(after, WINDOW)).isEmpty();
             }
         }
+    }
+
+    /**
+     * DB의 시각에서 {@link System#nanoTime()}을 뺀 값. nanoTime은 뒤로 가지 않으므로, 이 값이 줄었으면 DB의 시계가 뒤로 간 것이다. 답이
+     * 늦게 온 만큼 작게 나와서, 여러 번 물어 가장 큰 것을 쓴다.
+     */
+    private static Duration dbClock(JdbcClient jdbc) {
+        return Stream.generate(() -> jdbc.sql("SELECT clock_timestamp()").query(OffsetDateTime.class).single().toInstant())
+                .map(now -> Duration.between(Instant.EPOCH, now).minusNanos(System.nanoTime()))
+                .limit(200).max(Comparator.naturalOrder()).orElseThrow();
     }
 
     /** 수락, 거절, 만료, 취소가 고루 나왔는가. 그러지 않았다면 겹치게 하지 못한 것이다. */

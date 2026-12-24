@@ -55,6 +55,7 @@ import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** 규칙 위에 얹은 것(트랜잭션, 공연 잠금, DB 시각, 스위퍼)을 진짜 PostgreSQL로 확인한다. 좌석이 셋인 매진 공연이다. */
@@ -545,8 +546,11 @@ class RelayServiceTest {
                         """).param("showId", showId).query(Integer.class).single() > 0);
     }
 
+    /** 스위퍼가 돌고 있으므로 한 순간의 모습으로 읽는다. 테이블마다 따로 읽으면 만료가 반만 보일 수 있다. */
     private RelaySnapshot snapshot() {
-        return JdbcSnapshots.read(jdbc, showId);
+        TransactionTemplate oneMoment = new TransactionTemplate(transactionManager);
+        oneMoment.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        return oneMoment.execute(transaction -> JdbcSnapshots.read(jdbc, showId));
     }
 
     private void assertPromisesKept() {
