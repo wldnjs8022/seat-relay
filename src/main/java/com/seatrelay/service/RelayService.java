@@ -26,7 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * 규칙({@link RelayEngine})을 트랜잭션, 공연 잠금, DB 시각 안에서 돌린다.
  *
  * <p>순서가 중요하다. 문({@link ShowGate})을 지나고, 트랜잭션을 열고, 공연을 잠그고, 그 뒤에 시각과 상태를 읽는다. 잠그기 전에 읽은
- * 것은 쓰지 않는다. 배정과 대기의 공연 번호는 바뀌지 않으므로 어느 공연을 잠글지는 먼저 읽어도 된다.
+ * 것은 쓰지 않는다. 배정과 대기의 공연 번호와 주인은 바뀌지 않으므로 먼저 읽어도 된다. 그래서 남의 것이면 줄을 세우지 않고 거절한다.
  */
 @Service
 public class RelayService {
@@ -74,19 +74,19 @@ public class RelayService {
     }
 
     public Waiting leave(long waitingId, String userId) {
-        return alone(showOfWaiting(waitingId), (show, now) -> engine.leave(show, waitingId, userId, now));
+        return alone(showOfWaiting(waitingId, userId), (show, now) -> engine.leave(show, waitingId, userId, now));
     }
 
     public Assignment accept(long assignmentId, String userId) {
-        return alone(showOfAssignment(assignmentId), (show, now) -> engine.accept(show, assignmentId, userId, now));
+        return alone(showOfAssignment(assignmentId, userId), (show, now) -> engine.accept(show, assignmentId, userId, now));
     }
 
     public Assignment decline(long assignmentId, String userId) {
-        return alone(showOfAssignment(assignmentId), (show, now) -> engine.decline(show, assignmentId, userId, now));
+        return alone(showOfAssignment(assignmentId, userId), (show, now) -> engine.decline(show, assignmentId, userId, now));
     }
 
     public Assignment cancel(long assignmentId, String userId) {
-        return alone(showOfAssignment(assignmentId), (show, now) -> engine.cancel(show, assignmentId, userId, now));
+        return alone(showOfAssignment(assignmentId, userId), (show, now) -> engine.cancel(show, assignmentId, userId, now));
     }
 
     /**
@@ -122,13 +122,13 @@ public class RelayService {
         }
     }
 
-    private long showOfWaiting(long waitingId) {
-        return store.findWaiting(waitingId).map(Waiting::showId)
+    private long showOfWaiting(long waitingId, String userId) {
+        return store.findWaiting(waitingId).filter(found -> found.userId().equals(userId)).map(Waiting::showId)
                 .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "대기를 찾을 수 없습니다."));
     }
 
-    private long showOfAssignment(long assignmentId) {
-        return store.findAssignment(assignmentId).map(Assignment::showId)
+    private long showOfAssignment(long assignmentId, String userId) {
+        return store.findAssignment(assignmentId).filter(found -> found.userId().equals(userId)).map(Assignment::showId)
                 .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "제안이나 예매를 찾을 수 없습니다."));
     }
 }

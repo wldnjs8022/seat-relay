@@ -208,6 +208,23 @@ class RelayServiceTest {
         }
     }
 
+    /** 남의 번호로 보낸 요청까지 줄을 서면, 아무나 그것을 쏟아부어 그 공연의 수락과 취소를 밀리게 할 수 있다. */
+    @Test
+    void askingForSomethingOfSomeoneElseIsRefusedWithoutWaiting() {
+        Waiting kim = join(showId, "kim");
+        Assignment ticket = snapshot().assignments().getFirst();
+        List<Runnable> requests = List.of(() -> relay.accept(ticket.id(), "kim"), () -> relay.decline(ticket.id(), "kim"),
+                () -> relay.cancel(ticket.id(), "kim"), () -> relay.leave(kim.id(), "lee"));
+
+        inOneTransaction(() -> {
+            lock.exclusive(showId);
+            assertThat(requests).allSatisfy(request -> assertThatThrownBy(() ->
+                    CompletableFuture.runAsync(request).orTimeout(1, TimeUnit.SECONDS).join())
+                    .cause().isInstanceOfSatisfying(RelayException.class,
+                            e -> assertThat(e.code()).isEqualTo(RelayException.Code.NOT_FOUND)));
+        });
+    }
+
     /** 제한 시간은 세 파일(RelayService, application.yml, proxy.conf)에 흩어져 있어도 서로 맞물려야 한다. 까닭은 docs/design.md 6절에 있다. */
     @Test
     void theTimeLimitsFitTogether() throws Exception {
