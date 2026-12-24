@@ -42,7 +42,7 @@ class ApiTest {
 
         int ticket = cancelSeat(0);
         assertThat(this.<String>place(kim, "kim", "$.status")).isEqualTo("OFFERED");
-        assertThat(this.<String>place(kim, "kim", "$.offer.seat")).isEqualTo("A1");
+        assertThat(this.<List<String>>place(kim, "kim", "$.offer.seats")).containsExactly("A1");
         assertThat(this.<Integer>place(lee, "lee", "$.ahead")).isZero();
         assertThat(board("$.seats[0].state").toString()).isEqualTo("OFFERED");
 
@@ -62,6 +62,68 @@ class ApiTest {
         assertThat(holders).containsExactly("buyer-A1", "kim");
         List<String> moves = board("$.moves[*].kind");
         assertThat(moves).containsExactly("CONFIRMED", "OFFERED", "CANCELLED");
+    }
+
+    /** 둘이 온 kim이 앞이고 혼자 온 lee가 뒤다. */
+    @Test
+    void aPartyOfTwoWaitsForTwoSeatsSideBySideAndTakesThemTogether() {
+        int kim = read(postJoin(showId, "kim", "1", 2), 200, "$.waitingId");
+        int lee = join("lee");
+        assertThat(this.<List<Integer>>board("$.line[*].partySize")).containsExactly(2, 1);
+
+        cancelSeat(0);
+        assertThat(this.<String>place(kim, "kim", "$.status")).isEqualTo("WAITING");
+        assertThat(this.<List<String>>place(lee, "lee", "$.offer.seats")).containsExactly("A1");
+        answer(lee, "lee", "decline", "A1");
+        cancelSeat(1);
+        assertThat(this.<Integer>place(kim, "kim", "$.partySize")).isEqualTo(2);
+        assertThat(this.<List<String>>place(kim, "kim", "$.offer.seats")).containsExactly("A1", "A2");
+        assertThat(this.<List<Integer>>board("$.seats[*].assignmentId")).hasSize(2).containsOnly(offerOf(kim, "kim"));
+
+        int ticket = answer(kim, "kim", "accept", "A1", "A2");
+        assertThat(this.<List<String>>board("$.seats[*].state")).containsExactly("TAKEN", "TAKEN");
+        assertThat(this.<List<String>>board("$.moves[0].seats")).containsExactly("A1", "A2");
+        for (int seat = 0; seat < 2; seat++) {
+            int seatId = board("$.seats[" + seat + "].id");
+            assertThat(this.<String>read(mvc.get().uri("/api/shows/{show}/seats/{seat}/holders", showId, seatId).exchange(), 200,
+                    "$[-1].userId")).isEqualTo("kim");
+        }
+
+        // 통째로 취소한다. A1은 lee가 한 번 거절했으므로 A2만 간다.
+        assertThat(this.<List<String>>read(post("/api/assignments/" + ticket + "/cancel", "kim", null), 200, "$.seats"))
+                .containsExactly("A1", "A2");
+        assertThat(this.<List<String>>place(lee, "lee", "$.offer.seats")).containsExactly("A2");
+        assertThat(this.<List<String>>board("$.seats[*].state")).containsExactly("EMPTY", "OFFERED");
+    }
+
+    @Test
+    void aPartyThatCannotSitTogetherHereIsRefused() {
+        assertThat(this.<Integer>board("$.show.maxParty")).isEqualTo(2);
+
+        assertRefused(postJoin(showId, "kim", "1", 3), 409, "PARTY_TOO_LARGE");
+        assertThat(this.<Integer>board("$.waitingCount")).isZero();
+    }
+
+    /** 인원을 바꾸려면 나갔다가 다시 서야 한다. 바꿔서 다시 등록하면 전에 선 자리를 알려 주고, 답에 적힌 인원으로 그것을 알 수 있다. */
+    @Test
+    void joiningAgainWithAnotherPartySizeReturnsThePlaceThatIsAlreadyThere() {
+        int kim = join("kim");
+
+        MvcTestResult again = postJoin(showId, "kim", "2", 2);
+
+        assertThat(this.<Integer>read(again, 200, "$.waitingId")).isEqualTo(kim);
+        assertThat(this.<Integer>read(again, 200, "$.partySize")).isEqualTo(1);
+    }
+
+    @Test
+    void aShowCanBeSoldOutInPairs() {
+        showId = read(post("/api/shows", null, """
+                {"title": "겨울 공연", "rows": 2, "seatsPerRow": 5, "closesInMinutes": 60, "bookings": [2, 1]}"""), 201, "$.id");
+
+        assertThat(this.<Integer>board("$.show.maxParty")).isEqualTo(4);
+        assertThat(this.<List<String>>board("$.seats[*].userId")).containsExactly(
+                "buyer-A1", "buyer-A1", "buyer-A3", "buyer-A4", "buyer-A4",
+                "buyer-B1", "buyer-B1", "buyer-B3", "buyer-B4", "buyer-B4");
     }
 
     @Test
@@ -108,8 +170,8 @@ class ApiTest {
     @Test
     void peopleInALongLineAreCountedOnlyUpToAThousand() {
         jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, status, joined_at)
-                        SELECT :showId, 'person-' || n, 'WAITING', now() FROM generate_series(1, 1200) n
+                        INSERT INTO waitings (show_id, user_id, party_size, status, joined_at)
+                        SELECT :showId, 'person-' || n, 1, 'WAITING', now() FROM generate_series(1, 1200) n
                         """).param("showId", showId).update();
 
         assertThat(this.<Integer>place(join("kim"), "kim", "$.ahead")).isEqualTo(1000);
@@ -152,6 +214,12 @@ class ApiTest {
                 {"title": "PostgreSQL은 \\u0000을 담지 못한다", "rows": 1, "seatsPerRow": 2, "closesInMinutes": 60}"""))
                 .hasStatus(400);
         assertThat(post("/api/shows", null, "{")).hasStatus(400);
+        assertThat(post("/api/shows", null, """
+                {"title": "겨울 공연", "rows": 1, "seatsPerRow": 2, "closesInMinutes": 60, "bookings": [5]}""")).hasStatus(400);
+        assertThat(postJoin(showId, "kim", "1", 0)).hasStatus(400);
+        // 이름을 잘못 적은 인원을 못 본 척하면 둘이 온 사람이 혼자 줄을 선다.
+        assertThat(postJoin(showId, "kim", "1", "{\"people\": 2}")).hasStatus(400);
+        assertThat(postJoin(showId, "kim", "1", "{}")).hasStatus(400);
     }
 
     @Test
@@ -163,6 +231,11 @@ class ApiTest {
         assertThat(this.<String>read(post("/api/shows", null, """
                 {"title": "겨울 공연", "rows": 0, "seatsPerRow": 2, "closesInMinutes": 60}"""), 400, "$.detail"))
                 .startsWith("rows: ");
+        assertThat(this.<String>read(postJoin(showId, "kim", "1", 0), 400, "$.detail")).startsWith("partySize: ");
+        assertThat(this.<String>read(postJoin(showId, "kim", "1", "{\"people\": 2}"), 400, "$.detail"))
+                .startsWith("partySize: ");
+        assertThat(this.<String>read(post("/api/shows", null, "{}"), 400, "$.detail"))
+                .contains("title: ", "rows: ", "seatsPerRow: ", "closesInMinutes: ");
     }
 
     private int join(String userId) {
@@ -170,6 +243,14 @@ class ApiTest {
     }
 
     private MvcTestResult postJoin(int showId, String userId, String key) {
+        return postJoin(showId, userId, key, null);
+    }
+
+    private MvcTestResult postJoin(int showId, String userId, String key, int partySize) {
+        return postJoin(showId, userId, key, "{\"partySize\": " + partySize + "}");
+    }
+
+    private MvcTestResult postJoin(int showId, String userId, String key, String json) {
         var request = mvc.post().uri("/api/shows/{id}/waitings", showId);
         if (userId != null) {
             request.header("X-User-Id", userId);
@@ -177,7 +258,22 @@ class ApiTest {
         if (key != null) {
             request.header("Idempotency-Key", key);
         }
+        if (json != null) {
+            request.contentType(MediaType.APPLICATION_JSON).content(json);
+        }
         return request.exchange();
+    }
+
+    private int offerOf(int waitingId, String userId) {
+        return place(waitingId, userId, "$.offer.assignmentId");
+    }
+
+    /** 받아 둔 제안에 답하고, 답에 적힌 좌석을 확인한다. */
+    private int answer(int waitingId, String userId, String how, String... seats) {
+        int offer = offerOf(waitingId, userId);
+        assertThat(this.<List<String>>read(post("/api/assignments/" + offer + "/" + how, userId, null), 200, "$.seats"))
+                .containsExactly(seats);
+        return offer;
     }
 
     /** 처음 예매한 사람이 취소한다. */

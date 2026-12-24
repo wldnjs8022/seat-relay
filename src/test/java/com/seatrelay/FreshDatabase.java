@@ -14,10 +14,14 @@ public final class FreshDatabase {
     }
 
     public static DriverManagerDataSource create(String serverUrl, String user, String password, String name) {
-        JdbcClient.create(new DriverManagerDataSource(serverUrl, user, password)).sql("CREATE DATABASE " + name).update();
-        DriverManagerDataSource created =
-                new DriverManagerDataSource(serverUrl.replaceFirst("/[^/?]+(\\?.*)?$", "/" + name + "$1"), user, password);
+        DriverManagerDataSource created = createEmpty(serverUrl, user, password, name);
         Flyway.configure().dataSource(created).load().migrate();
         return created;
+    }
+
+    /** 테이블은 만들지 않는다. */
+    public static DriverManagerDataSource createEmpty(String serverUrl, String user, String password, String name) {
+        JdbcClient.create(new DriverManagerDataSource(serverUrl, user, password)).sql("CREATE DATABASE " + name).update();
+        return new DriverManagerDataSource(serverUrl.replaceFirst("/[^/?]+(\\?.*)?$", "/" + name + "$1"), user, password);
     }
 }

@@ -86,18 +86,16 @@ final class LabDatabase implements AutoCloseable {
         return new Cut(lines.size(), lines.stream().filter(line -> !line.startsWith(name + " 0 ")).count());
     }
 
-    /** 배정 테이블의 CHECK와 유니크 인덱스를 뺀다. 약속을 어기는 구현이 무엇을 어기는지 끝까지 보려는 것이다. */
+    /** 배정 테이블의 CHECK와 제외 제약, 유니크 인덱스를 뺀다. 약속을 어기는 구현이 무엇을 어기는지 끝까지 보려는 것이다. */
     void dropConstraints() {
-        for (String check : jdbc.sql("""
-                        SELECT conname FROM pg_constraint WHERE conrelid = 'assignments'::regclass AND contype = 'c'
+        for (String constraint : jdbc.sql("""
+                        SELECT conname FROM pg_constraint WHERE conrelid = 'assignments'::regclass AND contype IN ('c', 'x')
                         """).query(String.class).list()) {
-            jdbc.sql("ALTER TABLE assignments DROP CONSTRAINT " + check).update();
+            jdbc.sql("ALTER TABLE assignments DROP CONSTRAINT " + constraint).update();
         }
-        for (String index : List.of("assignments_one_live_per_seat", "assignments_one_open_offer_per_waiting",
-                "assignments_never_same_seat_twice")) {
-            jdbc.sql("DROP INDEX " + index).update();
-        }
-        jdbc.sql("CREATE INDEX ON assignments (seat_id, waiting_id)").update();
+        jdbc.sql("DROP INDEX assignments_one_open_offer_per_waiting").update();
+        // 어떤 좌석을 제안받았던 사람인지 찾는 데 쓰던 제외 제약의 인덱스도 함께 없어졌다.
+        jdbc.sql("CREATE INDEX ON assignments (waiting_id)").update();
     }
 
     @Override

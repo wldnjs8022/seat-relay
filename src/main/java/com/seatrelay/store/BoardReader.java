@@ -1,8 +1,14 @@
 package com.seatrelay.store;
 
+import com.seatrelay.relay.Assignment;
+import com.seatrelay.relay.AssignmentStatus;
 import com.seatrelay.relay.Show;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -21,24 +27,32 @@ public class BoardReader {
      * 개를 준 DB가 세는 일로 바빠져서 마감이 지난 제안을 제때 넘기지 못했다.
      */
     private static final int COUNTED = 1000;
+    /** 배정 하나의 좌석 이름. 좌석을 조인하면 배정이 좌석 수만큼 되풀이되므로 배열 하나로 모은다. */
+    private static final String LABELS = """
+            (SELECT array_agg(s.label ORDER BY s.position) FROM seats s
+             WHERE s.show_id = a.show_id AND s.position BETWEEN a.first_position AND a.last_position) AS labels
+            """;
 
     public enum SeatState { TAKEN, OFFERED, EMPTY }
 
-    /** @param waitingCount 줄에서 기다리는 사람의 수. {@value #COUNTED}이면 그보다 많을 수도 있다. */
+    /** @param waitingCount 줄에서 기다리는 팀의 수. {@value #COUNTED}이면 그보다 많을 수도 있다. */
     public record Board(Show show, Instant now, List<BoardSeat> seats, List<Person> line, int waitingCount,
             List<Move> moves) {
     }
 
-    /** @param assignmentId 좌석을 쥔 배정. 비어 있으면 null이다. waitingId와 expiresAt은 제안받은 좌석에만 있다. */
+    /**
+     * @param assignmentId 좌석을 쥔 배정. 비어 있으면 null이다. 한 묶음의 좌석은 이 번호가 같다. waitingId와 expiresAt은 제안받은 좌석에만
+     *     있다.
+     */
     public record BoardSeat(long id, String label, SeatState state, Long assignmentId, String userId, Long waitingId,
             Instant offeredAt, Instant expiresAt) {
     }
 
-    public record Person(long waitingId, String userId) {
+    public record Person(long waitingId, String userId, int partySize) {
     }
 
     /** 배정에 일어난 일 하나. kind는 OFFERED, CONFIRMED, DECLINED, EXPIRED, CANCELLED다. */
-    public record Move(Instant at, String kind, String seat, Long waitingId, String userId) {
+    public record Move(Instant at, String kind, List<String> seats, Long waitingId, String userId) {
     }
 
     /** 좌석 하나를 거쳐 간 사람 하나. */
@@ -48,13 +62,18 @@ public class BoardReader {
     /**
      * 대기 하나의 지금 모습. offer는 답할 차례일 때만 있다.
      *
-     * @param ahead 내 앞에 있는 사람의 수. {@value #COUNTED}이면 그보다 많을 수도 있다.
+     * @param ahead 내 앞에서 기다리는 팀의 수. 제안을 쥔 팀은 세지 않는다. {@value #COUNTED}이면 그보다 많을 수도 있다.
      */
-    public record Place(long waitingId, long showId, String status, int ahead, OpenOffer offer, Instant now) {
+    public record Place(long waitingId, long showId, int partySize, String status, int ahead, OpenOffer offer,
+            Instant now) {
     }
 
     /** @param last 거절하면 줄에서 빠지는 마지막 제안인가 */
-    public record OpenOffer(long assignmentId, String seat, Instant expiresAt, boolean last) {
+    public record OpenOffer(long assignmentId, List<String> seats, Instant expiresAt, boolean last) {
+    }
+
+    /** 답하거나 취소한 배정의 지금 모습. */
+    public record Answer(long assignmentId, List<String> seats, AssignmentStatus status) {
     }
 
     private final JdbcClient jdbc;
@@ -81,36 +100,43 @@ public class BoardReader {
                 waitingCount(showId), moves(showId)));
     }
 
+    /**
+     * 좌석과 묶음을 따로 읽어 여기서 잇는다. SQL로 이으면 통계가 이 공연보다 낡았을 때 PostgreSQL이 좌석마다 모든 묶음을 다시 읽는 계획을
+     * 고르기도 한다. 1,040석이면 2ms가 200ms가 된다.
+     */
     private List<BoardSeat> seats(long showId) {
-        return jdbc.sql("""
-                        SELECT s.id, s.label, a.id AS assignment_id, a.status, a.user_id, a.waiting_id, a.offered_at,
-                               a.expires_at
-                        FROM seats s
-                        LEFT JOIN assignments a ON a.seat_id = s.id AND a.status IN ('OFFERED', 'CONFIRMED')
-                        WHERE s.show_id = :showId
-                        ORDER BY s.id
-                        """)
+        Map<Integer, Assignment> held = new HashMap<>();
+        jdbc.sql("SELECT * FROM assignments WHERE show_id = :showId AND status IN ('OFFERED', 'CONFIRMED')")
                 .param("showId", showId)
-                .query((rs, row) -> {
-                    String status = rs.getString("status");
-                    SeatState state = status == null ? SeatState.EMPTY
-                            : status.equals("OFFERED") ? SeatState.OFFERED : SeatState.TAKEN;
-                    return new BoardSeat(rs.getLong("id"), rs.getString("label"), state,
-                            rs.getObject("assignment_id", Long.class), rs.getString("user_id"),
-                            rs.getObject("waiting_id", Long.class), JdbcRelayStore.instant(rs, "offered_at"),
-                            JdbcRelayStore.instant(rs, "expires_at"));
-                })
+                .query(JdbcRelayStore::assignment)
+                .list()
+                .forEach(block -> {
+                    for (int position = block.seats().first(); position <= block.seats().last(); position++) {
+                        held.put(position, block);
+                    }
+                });
+        return jdbc.sql("SELECT id, label, position FROM seats WHERE show_id = :showId ORDER BY position")
+                .param("showId", showId)
+                .query((rs, row) -> seat(rs.getLong("id"), rs.getString("label"), held.get(rs.getInt("position"))))
                 .list();
+    }
+
+    private static BoardSeat seat(long id, String label, Assignment holder) {
+        if (holder == null) {
+            return new BoardSeat(id, label, SeatState.EMPTY, null, null, null, null, null);
+        }
+        return new BoardSeat(id, label, holder.status() == AssignmentStatus.OFFERED ? SeatState.OFFERED : SeatState.TAKEN,
+                holder.id(), holder.userId(), holder.waitingId(), holder.offeredAt(), holder.expiresAt());
     }
 
     private List<Person> line(long showId) {
         return jdbc.sql("""
-                        SELECT id, user_id FROM waitings
+                        SELECT id, user_id, party_size FROM waitings
                         WHERE show_id = :showId AND status = 'WAITING' ORDER BY id LIMIT :limit
                         """)
                 .param("showId", showId)
                 .param("limit", LINE_SHOWN)
-                .query((rs, row) -> new Person(rs.getLong("id"), rs.getString("user_id")))
+                .query((rs, row) -> new Person(rs.getLong("id"), rs.getString("user_id"), rs.getInt("party_size")))
                 .list();
     }
 
@@ -127,9 +153,8 @@ public class BoardReader {
 
     private List<Move> moves(long showId) {
         return jdbc.sql("""
-                        SELECT m.at, m.kind, s.label, a.waiting_id, a.user_id
+                        SELECT m.at, m.kind, a.waiting_id, a.user_id, %s
                         FROM assignments a
-                        JOIN seats s ON s.id = a.seat_id
                         CROSS JOIN LATERAL (VALUES
                             (1, 'OFFERED', a.offered_at),
                             (2, 'CONFIRMED', CASE WHEN a.waiting_id IS NOT NULL THEN a.confirmed_at END),
@@ -138,21 +163,24 @@ public class BoardReader {
                         WHERE a.show_id = :showId AND m.at IS NOT NULL
                         ORDER BY m.at DESC, a.id DESC, m.step DESC
                         LIMIT :limit
-                        """)
+                        """.formatted(LABELS))
                 .param("showId", showId)
                 .param("limit", MOVES_SHOWN)
-                .query((rs, row) -> new Move(JdbcRelayStore.instant(rs, "at"), rs.getString("kind"),
-                        rs.getString("label"), rs.getObject("waiting_id", Long.class), rs.getString("user_id")))
+                .query((rs, row) -> new Move(JdbcRelayStore.instant(rs, "at"), rs.getString("kind"), labels(rs),
+                        rs.getObject("waiting_id", Long.class), rs.getString("user_id")))
                 .list();
     }
 
     /** 좌석이 처음 팔린 뒤로 거쳐 간 사람들. */
     public List<Holder> holders(long showId, long seatId) {
         return jdbc.sql("""
-                        SELECT id, status, waiting_id, user_id, coalesce(offered_at, confirmed_at) AS since, ended_at
-                        FROM assignments
-                        WHERE show_id = :showId AND seat_id = :seatId
-                        ORDER BY id
+                        SELECT a.id, a.status, a.waiting_id, a.user_id, coalesce(a.offered_at, a.confirmed_at) AS since,
+                               a.ended_at
+                        FROM seats s
+                        JOIN assignments a ON a.show_id = s.show_id
+                                AND s.position BETWEEN a.first_position AND a.last_position
+                        WHERE s.show_id = :showId AND s.id = :seatId
+                        ORDER BY a.id
                         """)
                 .param("showId", showId)
                 .param("seatId", seatId)
@@ -165,8 +193,8 @@ public class BoardReader {
     /** 내 순번과 제안. 남의 대기면 없는 것으로 친다. */
     public Optional<Place> place(long waitingId, String userId) {
         return jdbc.sql("""
-                        SELECT w.id, w.show_id, w.status, w.offers, clock_timestamp() AS now,
-                               a.id AS assignment_id, s.label, a.expires_at,
+                        SELECT w.id, w.show_id, w.party_size, w.status, w.offers, clock_timestamp() AS now,
+                               a.id AS assignment_id, a.expires_at, %s,
                                CASE WHEN w.status = 'WAITING' THEN
                                    (SELECT count(*) FROM
                                         (SELECT 1 FROM waitings ahead
@@ -175,20 +203,37 @@ public class BoardReader {
                                ELSE 0 END AS ahead
                         FROM waitings w
                         LEFT JOIN assignments a ON a.waiting_id = w.id AND a.status = 'OFFERED'
-                        LEFT JOIN seats s ON s.id = a.seat_id
                         WHERE w.id = :waitingId AND w.user_id = :userId
-                        """)
+                        """.formatted(LABELS))
                 .param("waitingId", waitingId)
                 .param("userId", userId)
                 .param("most", COUNTED)
                 .query((rs, row) -> {
                     Long assignmentId = rs.getObject("assignment_id", Long.class);
                     OpenOffer offer = assignmentId == null ? null
-                            : new OpenOffer(assignmentId, rs.getString("label"), JdbcRelayStore.instant(rs, "expires_at"),
+                            : new OpenOffer(assignmentId, labels(rs), JdbcRelayStore.instant(rs, "expires_at"),
                                     rs.getInt("offers") >= maxOffers);
-                    return new Place(rs.getLong("id"), rs.getLong("show_id"), rs.getString("status"), rs.getInt("ahead"),
-                            offer, JdbcRelayStore.instant(rs, "now"));
+                    return new Place(rs.getLong("id"), rs.getLong("show_id"), rs.getInt("party_size"),
+                            rs.getString("status"), rs.getInt("ahead"), offer, JdbcRelayStore.instant(rs, "now"));
                 })
                 .optional();
+    }
+
+    /** 배정의 좌석을 화면에 보이는 이름으로 바꾼다. */
+    public Answer answer(Assignment assignment) {
+        List<String> seats = jdbc.sql("""
+                        SELECT label FROM seats
+                        WHERE show_id = :showId AND position BETWEEN :first AND :last ORDER BY position
+                        """)
+                .param("showId", assignment.showId())
+                .param("first", assignment.seats().first())
+                .param("last", assignment.seats().last())
+                .query(String.class)
+                .list();
+        return new Answer(assignment.id(), seats, assignment.status());
+    }
+
+    private static List<String> labels(ResultSet rs) throws SQLException {
+        return List.of((String[]) rs.getArray("labels").getArray());
     }
 }

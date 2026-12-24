@@ -2,7 +2,8 @@ package com.seatrelay.lab;
 
 import com.seatrelay.relay.Assignment;
 import com.seatrelay.relay.AssignmentStatus;
-import com.seatrelay.relay.Match;
+import com.seatrelay.relay.SeatBlock;
+import com.seatrelay.relay.Waiting;
 import com.seatrelay.service.OfferSweeper;
 import com.seatrelay.service.RelayProperties;
 import com.seatrelay.service.RelayService;
@@ -73,9 +74,9 @@ class MemoryTimerServer {
         }
 
         @Override
-        public void offer(Match match, Instant now, Instant expiresAt) {
-            super.offer(match, now, expiresAt);
-            setTimer(findOpenOffer(match.waiting().id()).orElseThrow(), now);
+        public void offer(Waiting waiting, SeatBlock seats, Instant now, Instant expiresAt) {
+            super.offer(waiting, seats, now, expiresAt);
+            setTimer(findOpenOffer(waiting.id()).orElseThrow(), now);
         }
 
         /** 서버를 켰다. 지난 프로세스와 함께 사라진 타이머를 다시 건다. 다른 서버의 것까지 걸리지만 둘 중 하나만 만료한다. */

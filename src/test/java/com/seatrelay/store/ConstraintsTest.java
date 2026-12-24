@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.seatrelay.IntegrationTest;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,44 +25,91 @@ class ConstraintsTest {
     PlatformTransactionManager transactionManager;
 
     long showId;
-    long offeredSeat;
-    long soldSeat;
     long kim;
     long lee;
     long toKim;
 
+    /** 좌석은 1001, 1002, 1003과 2001, 2002, 2003이고 모두 한 장씩 팔렸다. 1001과 1002가 취소됐고, 둘이 온 kim이 제안을 받았다. */
     @BeforeEach
-    void kimHoldsAnOfferAndLeeIsWaiting() {
+    void aPartyOfTwoHoldsAnOfferAndLeeIsWaiting() {
         showId = aSoldOutShow();
-        List<Long> seats = seatsOf(showId);
-        offeredSeat = seats.getFirst();
-        soldSeat = seats.getLast();
-        kim = putInLine(showId, "kim", "OFFERED");
-        lee = putInLine(showId, "lee", "WAITING");
-        cancelTicket(offeredSeat);
-        toKim = offer(showId, offeredSeat, kim);
+        cancelTicket(1001);
+        cancelTicket(1002);
+        kim = putInLine(showId, "kim", 2, "OFFERED");
+        lee = putInLine(showId, "lee", 1, "WAITING");
+        toKim = offer(showId, 1001, 2, kim);
     }
 
     @Test
     void aSeatHasOneHolder() {
-        assertRefused("assignments_one_live_per_seat", () -> offer(showId, soldSeat, lee));
-        assertRefused("assignments_one_live_per_seat", () -> offer(showId, offeredSeat, lee));
+        assertRefused("assignments_one_live_per_seat", () -> offer(showId, 1003, 1, lee));
+        // 묶음의 첫 좌석뿐 아니라 어느 좌석이 겹쳐도 막는다.
+        assertRefused("assignments_one_live_per_seat", () -> offer(showId, 1001, 1, lee));
+        assertRefused("assignments_one_live_per_seat", () -> offer(showId, 1002, 1, lee));
     }
 
     @Test
     void aPersonHoldsOneOffer() {
         assertRefused("assignments_one_open_offer_per_waiting", () -> {
-            cancelTicket(soldSeat);
-            offer(showId, soldSeat, kim);
+            cancelTicket(2001);
+            cancelTicket(2002);
+            offer(showId, 2001, 2, kim);
         });
     }
 
     @Test
     void aSeatIsOfferedToTheSamePersonOnlyOnce() {
         assertRefused("assignments_never_same_seat_twice", () -> {
-            update("UPDATE assignments SET status = 'DECLINED', ended_at = now() WHERE id = :id", toKim);
-            offer(showId, offeredSeat, kim);
+            declineByKim();
+            offer(showId, 1001, 2, kim);
         });
+        assertRefused("assignments_never_same_seat_twice", () -> {
+            declineByKim();
+            cancelTicket(1003);
+            offer(showId, 1002, 2, kim);
+        });
+    }
+
+    @Test
+    void anOfferHasAsManySeatsAsThereArePeople() {
+        cancelTicket(2001);
+        cancelTicket(2002);
+        assertRefused("as_many_seats_as_people", () -> offer(showId, 2001, 2, lee));
+        assertRefused("as_many_seats_as_people", () -> {
+            declineByKim();
+            offer(showId, 2001, 1, kim);
+        });
+        assertRefused("as_many_seats_as_people", () -> update("UPDATE waitings SET party_size = 1 WHERE id = :id", kim));
+        // 누구에게 하는지 적지 않은 제안은 인원과 견줄 수 없다.
+        assertRefused("offer_has_waiting", () -> update("""
+                INSERT INTO assignments (show_id, first_position, seat_count, user_id, status)
+                VALUES (:id, 2001, 2, 'nobody', 'OFFERED')
+                """, showId));
+    }
+
+    @Test
+    void aPartyIsOneToFourPeople() {
+        assertRefused("one_to_four_seats", () -> offer(showId, 1001, 0, lee));
+        assertRefused("one_to_four_seats", () -> offer(showId, 1001, 5, lee));
+        assertRefused("waitings_party_size_check", () -> putInLine(showId, "park", 0, "WAITING"));
+        assertRefused("waitings_party_size_check", () -> putInLine(showId, "park", 5, "WAITING"));
+        assertRefused("party_size", () -> update("""
+                INSERT INTO waitings (show_id, user_id, status, joined_at) VALUES (:id, 'park', 'WAITING', now())
+                """, showId));
+        assertRefused("seat_count", () -> update("""
+                INSERT INTO assignments (show_id, first_position, user_id, status, confirmed_at)
+                VALUES (:id, 1001, 'park', 'CONFIRMED', now())
+                """, showId));
+        assertRefused("shows_max_party_check", () -> update("UPDATE shows SET max_party = 5 WHERE id = :id", showId));
+    }
+
+    @Test
+    void aBlockStaysInsideItsRow() {
+        cancelTicket(1003);
+        cancelTicket(2001);
+        long park = putInLine(showId, "park", 2, "WAITING");
+        assertRefused("last_seat_exists", () -> offer(showId, 1003, 2, park));
+        assertRefused("first_seat_exists", () -> offer(showId, 2000, 2, park));
     }
 
     @Test
@@ -91,20 +137,19 @@ class ConstraintsTest {
 
     @Test
     void aPersonStandsInALineOnlyOnce() {
-        assertRefused("waitings_one_live_per_user", () -> putInLine(showId, "kim", "WAITING"));
-        assertRefused("waitings_one_live_per_user", () -> putInLine(showId, "lee", "WAITING"));
+        assertRefused("waitings_one_live_per_user", () -> putInLine(showId, "kim", 2, "WAITING"));
+        assertRefused("waitings_one_live_per_user", () -> putInLine(showId, "lee", 3, "WAITING"));
     }
 
     @Test
-    void seatsAndPeopleOfAnotherShowDoNotMix() {
+    void peopleOfAnotherShowDoNotMix() {
         long otherShow = aSoldOutShow();
-        long otherSeat = seatsOf(otherShow).getFirst();
-        cancelTicket(otherSeat);
-        long park = putInLine(otherShow, "park", "WAITING");
+        jdbc.sql("UPDATE assignments SET status = 'CANCELLED', ended_at = now() WHERE show_id = :id")
+                .param("id", otherShow).update();
+        long park = putInLine(otherShow, "park", 1, "WAITING");
 
-        assertRefused("assignments_show_id_seat_id_fkey", () -> offer(showId, otherSeat, lee));
-        assertRefused("assignments_show_id_waiting_id_fkey", () -> offer(otherShow, otherSeat, lee));
-        offer(otherShow, otherSeat, park);
+        assertRefused("as_many_seats_as_people", () -> offer(otherShow, 1001, 1, lee));
+        offer(otherShow, 1001, 1, park);
     }
 
     private void assertRefused(String constraint, Runnable write) {
@@ -113,33 +158,40 @@ class ConstraintsTest {
     }
 
     private long aSoldOutShow() {
-        return shows.createSoldOut("겨울 공연", Instant.now().plus(Duration.ofHours(2)), 1, 2);
+        return shows.createSoldOut("겨울 공연", Instant.now().plus(Duration.ofHours(2)), 2, 3);
     }
 
-    private List<Long> seatsOf(long showId) {
-        return jdbc.sql("SELECT id FROM seats WHERE show_id = :id ORDER BY id").param("id", showId).query(Long.class).list();
-    }
-
-    private void cancelTicket(long seatId) {
-        update("UPDATE assignments SET status = 'CANCELLED', ended_at = now() WHERE seat_id = :id", seatId);
-    }
-
-    private long putInLine(long showId, String userId, String status) {
-        return jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, status, joined_at)
-                        VALUES (:showId, :userId, :status, now()) RETURNING id
+    private void cancelTicket(int position) {
+        jdbc.sql("""
+                        UPDATE assignments SET status = 'CANCELLED', ended_at = now()
+                        WHERE show_id = :showId AND first_position = :position AND status = 'CONFIRMED'
                         """)
-                .param("showId", showId).param("userId", userId).param("status", status).query(Long.class).single();
+                .param("showId", showId).param("position", position).update();
+    }
+
+    private void declineByKim() {
+        update("UPDATE assignments SET status = 'DECLINED', ended_at = now() WHERE id = :id", toKim);
+    }
+
+    private long putInLine(long showId, String userId, int partySize, String status) {
+        return jdbc.sql("""
+                        INSERT INTO waitings (show_id, user_id, party_size, status, joined_at)
+                        VALUES (:showId, :userId, :partySize, :status, now()) RETURNING id
+                        """)
+                .param("showId", showId).param("userId", userId).param("partySize", partySize)
+                .param("status", status).query(Long.class).single();
     }
 
     /** 스위퍼가 건드리지 않게 마감을 한 시간 뒤로 둔다. */
-    private long offer(long showId, long seatId, long waitingId) {
+    private long offer(long showId, int first, int count, long waitingId) {
         return jdbc.sql("""
-                        INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
-                        VALUES (:showId, :seatId, :waitingId, 'someone', 'OFFERED', now(), now() + interval '1 hour')
+                        INSERT INTO assignments (show_id, first_position, seat_count, waiting_id, user_id, status, offered_at,
+                                                 expires_at)
+                        VALUES (:showId, :first, :count, :waitingId, 'someone', 'OFFERED', now(), now() + interval '1 hour')
                         RETURNING id
                         """)
-                .param("showId", showId).param("seatId", seatId).param("waitingId", waitingId).query(Long.class).single();
+                .param("showId", showId).param("first", first).param("count", count).param("waitingId", waitingId)
+                .query(Long.class).single();
     }
 
     private void update(String sql, long id) {

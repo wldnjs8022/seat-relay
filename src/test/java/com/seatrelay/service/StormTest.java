@@ -46,7 +46,8 @@ import org.springframework.jdbc.support.JdbcTransactionManager;
 /**
  * 서버 두 대에 온갖 요청을 한꺼번에 쏟아붓고, 끝난 뒤 테이블만 읽어 약속이 한 번도 깨지지 않았는지 본다.
  *
- * <p>답할 시간이 아주 짧아서 수락, 거절, 만료, 나가기가 끊임없이 겹친다.
+ * <p>답할 시간이 아주 짧아서 수락, 거절, 만료, 나가기가 끊임없이 겹친다. 혼자 온 사람과 둘, 셋이 온 일행이 섞여 있어서 묶음도 쉬지 않고 모이고
+ * 나뉜다.
  */
 @IntegrationTest
 class StormTest {
@@ -103,7 +104,7 @@ class StormTest {
                 ExecutorService threads = Executors.newFixedThreadPool(THREADS + 2)) {
             JdbcClient jdbc = JdbcClient.create(one.pool);
             List<Long> shows = IntStream.range(0, SHOWS).mapToObj(i -> new ShowStore(jdbc)
-                    .createSoldOut("storm " + i, Instant.now().plus(Duration.ofHours(1)), 1, 5)).toList();
+                    .createSoldOut("storm " + i, Instant.now().plus(Duration.ofHours(1)), 2, 4, List.of(1, 2, 1))).toList();
 
             Duration clock = dbClock(jdbc);
             AtomicBoolean over = new AtomicBoolean();
@@ -165,13 +166,15 @@ class StormTest {
                 .limit(200).max(Comparator.naturalOrder()).orElseThrow();
     }
 
-    /** 수락, 거절, 만료, 취소가 고루 나왔는가. 그러지 않았다면 겹치게 하지 못한 것이다. */
+    /** 수락, 거절, 만료, 취소가 고루 나왔고 일행도 제안을 받았는가. 그러지 않았다면 겹치게 하지 못한 것이다. */
     private static boolean isMixed(RelaySnapshot snapshot) {
         return Stream.<Predicate<Assignment>>of(
                         offer -> offer.waitingId() != null && offer.confirmedAt() != null,
                         offer -> offer.status() == AssignmentStatus.DECLINED,
                         offer -> offer.status() == AssignmentStatus.EXPIRED,
-                        assignment -> assignment.status() == AssignmentStatus.CANCELLED)
+                        assignment -> assignment.status() == AssignmentStatus.CANCELLED,
+                        offer -> offer.waitingId() != null && offer.seats().count() == 2,
+                        offer -> offer.waitingId() != null && offer.seats().count() == 3)
                 .allMatch(what -> snapshot.assignments().stream().filter(what).count() > 10);
     }
 
@@ -193,7 +196,7 @@ class StormTest {
                     .filter(waiting -> waiting.userId().equals(userId) && waiting.endedAt() == null).findFirst()
                     .orElse(null);
             if (mine == null) {
-                relay.join(showId, userId, UUID.randomUUID().toString());
+                relay.join(showId, userId, 1 + random.nextInt(3), UUID.randomUUID().toString());
             } else if (random.nextInt(8) == 0) {
                 relay.leave(mine.id(), userId);
             }

@@ -8,6 +8,8 @@ public class RelayException extends RuntimeException {
         NOT_FOUND,
         /** 마감이 가까워 이제 줄을 서도 제안받을 수 없다. */
         SHOW_CLOSED,
+        /** 이 공연장에서는 이만큼 나란히 앉을 수 없다. 줄에 세우면 끝없이 맨 앞에서 기다린다. */
+        PARTY_TOO_LARGE,
         /** 답할 시간이 지났다. */
         OFFER_EXPIRED,
         /** 이미 다르게 답한 제안이다. */
