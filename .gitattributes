@@ -1,0 +1,4 @@
+# Windows의 Git은 받을 때 줄 끝을 CRLF로 바꾼다. gradlew가 그렇게 바뀌면 이미지를 빌드할 때 실행되지 않는다.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.jar binary

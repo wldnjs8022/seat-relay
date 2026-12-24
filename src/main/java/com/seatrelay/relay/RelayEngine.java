@@ -1,0 +1,255 @@
+package com.seatrelay.relay;
+
+import com.seatrelay.relay.RelayException.Code;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * 취소표를 다음 사람에게 넘기는 규칙. 공연 하나를 바꾸는 일은 모두 여기를 지난다.
+ *
+ * <p>부르는 쪽은 그 공연의 배타 잠금을 쥐고, 잠근 뒤에 읽은 시각을 {@code now}로 넘긴다. 그래서 여기에는 시계도 잠금도 없고,
+ * 한 공연의 일은 한 번에 하나씩 일어난다고 믿어도 된다. {@link #joinIfFull}만 공유 잠금으로 부른다.
+ *
+ * <p>새 짝이 생길 수 있는 일(좌석이 비거나, 빈 좌석이 있을 때 줄에 서거나 돌아오는 일)은 모두 {@link #offerEmptySeats}로 끝난다.
+ * 수락과 줄에서 빠지는 일은 짝을 만들지 않고, {@link #joinIfFull}은 빈 좌석이 없을 때만 세운다. 그래서 제안할 시간이 남아 있는
+ * 동안에는 커밋된 순간마다 "받을 사람이 있는데 비어 있는 좌석"이 없다. 서버가 죽었다 살아나도 따로 복구할 것이 없는 까닭이다.
+ *
+ * <p>마감이 지난 제안에는 {@link #expireOverdue}가 아직 지나가지 않았어도 답할 수 없다. 답이 받아들여지는지가 스위퍼가 언제 도는지에
+ * 따라 달라지면 안 된다. 좌석은 만료 처리가 끝나야 비므로, 그 사이에 다른 좌석이 나오면 누가 어느 좌석을 받는지는 달라질 수 있다.
+ * {@link #OUTAGE}가 더 지나서야 발견한 제안에는 시간을 새로 준다.
+ */
+public final class RelayEngine {
+
+    /**
+     * 서버가 하나라도 살아 있으면 마감이 지난 제안은 대개 5초 안에 끝난다(약속 P6). 이만큼 지나도록 아무도 끝내지 않았으면 서버나 DB가 멈춰
+     * 있었던 것으로 보고, 답할 수 없었을 사람에게 시간을 새로 준다. 늦게 발견한 것을 보고 짐작할 뿐이다. 오래 멈췄더라도 마감 뒤 이만큼이
+     * 지나기 전에 깨어났으면 걸리지 않고, 제안 수천 개가 한꺼번에 마감돼 밀리면 멈춘 적이 없어도 뒤쪽이 걸릴 수 있다.
+     */
+    public static final Duration OUTAGE = Duration.ofSeconds(10);
+
+    private final RelayStore store;
+    private final OfferWindow window;
+    private final int maxOffers;
+
+    /** @param maxOffers 한 번 줄을 서서 받을 수 있는 제안의 수 */
+    public RelayEngine(RelayStore store, OfferWindow window, int maxOffers) {
+        if (maxOffers < 1) {
+            throw new IllegalArgumentException("maxOffers must be at least 1: " + maxOffers);
+        }
+        this.store = store;
+        this.window = window;
+        this.maxOffers = maxOffers;
+    }
+
+    /**
+     * 줄에 세우는 것만으로 끝나면 세운다. 그 밖에 할 일이 있으면(빈 좌석이 있거나, 이 사람이 답하지 않고 넘긴 제안이 남아 있으면)
+     * 아무것도 하지 않고 빈 값을 돌려준다. 그때는 배타 잠금으로 {@link #join}을 부른다.
+     *
+     * <p>좌석을 비우는 일은 배타 잠금이 있어야 한다. 공유 잠금을 쥔 동안에는 여기서 본 "빈 좌석이 없다"가 커밋할 때까지 맞다.
+     */
+    public Optional<Waiting> joinIfFull(Show show, String userId, String requestId, Instant now) {
+        Optional<Waiting> answered = store.findByRequest(show.id(), userId, requestId);
+        if (answered.isPresent()) {
+            return answered;
+        }
+        Optional<Waiting> live = store.findLive(show.id(), userId);
+        if (live.isPresent()) {
+            if (store.findOpenOffer(live.get().id()).filter(offer -> isOverdue(offer, now)).isPresent()) {
+                return Optional.empty();
+            }
+            store.rememberRequest(requestId, live.get());
+            return live;
+        }
+        requireOpen(show, now);
+        if (store.hasEmptySeat(show.id())) {
+            return Optional.empty();
+        }
+        return Optional.of(store.joinLine(show.id(), userId, requestId, now));
+    }
+
+    /**
+     * 줄에 세운다. 받을 수 있는 빈 좌석이 있으면 바로 제안한다. 이미 서 있으면 그 자리를 그대로 돌려준다.
+     *
+     * <p>같은 요청이 다시 오면 전에 알려 준 대기를 돌려준다. 이미 끝난 대기여도 새로 세우지 않는다. 멈췄던 서버가 한참 뒤에 깨어나 쥐고
+     * 있던 요청을 마저 처리할 때, 그사이 줄에서 나간 사람을 다시 세우면 안 된다.
+     */
+    public Waiting join(Show show, String userId, String requestId, Instant now) {
+        Optional<Waiting> answered = store.findByRequest(show.id(), userId, requestId);
+        if (answered.isPresent()) {
+            return answered.get();
+        }
+        Optional<Waiting> live = store.findLive(show.id(), userId);
+        Optional<Assignment> overdue = live.flatMap(waiting -> store.findOpenOffer(waiting.id()))
+                .map(offer -> forgiveOutage(show, offer, now))
+                .filter(offer -> isOverdue(offer, now));
+        if (live.isPresent() && overdue.isEmpty()) {
+            store.rememberRequest(requestId, live.get());
+            return live.get();
+        }
+        requireOpen(show, now);
+        // 답하지 않고 시간을 넘긴 대기는 스위퍼가 아직 지나가지 않았어도 끝난 것이다. 맨 뒤에 새로 선다.
+        overdue.ifPresent(offer -> expire(offer, now));
+        Waiting waiting = store.joinLine(show.id(), userId, requestId, now);
+        offerEmptySeats(show, now);
+        return waiting(show, waiting.id(), userId);
+    }
+
+    /** 줄에서 나간다. 제안을 받아 둔 채 나가면 그 제안은 거절한 것으로 친다. 이미 끝난 대기면 그대로 돌려준다. */
+    public Waiting leave(Show show, long waitingId, String userId, Instant now) {
+        Waiting waiting = waiting(show, waitingId, userId);
+        switch (waiting.status()) {
+            case WAITING -> store.leaveLine(waitingId, WaitingStatus.WAITING, WaitingStatus.LEFT, now);
+            case OFFERED -> {
+                Assignment offer = forgiveOutage(show, store.findOpenOffer(waitingId).orElseThrow(), now);
+                if (isOverdue(offer, now)) {
+                    expire(offer, now);
+                } else {
+                    store.release(offer, AssignmentStatus.DECLINED, now);
+                    store.leaveLine(waitingId, WaitingStatus.OFFERED, WaitingStatus.LEFT, now);
+                }
+                offerEmptySeats(show, now);
+            }
+            case SEATED, LAPSED, LEFT -> {
+                return waiting;
+            }
+        }
+        return waiting(show, waitingId, userId);
+    }
+
+    /** 제안을 수락해 예매를 확정한다. 이미 확정된 제안이면 그대로 돌려준다(응답을 못 받고 다시 보낸 요청). */
+    public Assignment accept(Show show, long assignmentId, String userId, Instant now) {
+        Assignment offer = assignment(show, assignmentId, userId);
+        switch (offer.status()) {
+            case OFFERED -> store.confirm(requireInTime(show, offer, now), now);
+            case CONFIRMED -> {
+                return offer;
+            }
+            case EXPIRED -> throw expired();
+            case DECLINED, CANCELLED -> throw alreadyAnswered();
+        }
+        return assignment(show, assignmentId, userId);
+    }
+
+    /**
+     * 제안을 거절한다. 같은 순번으로 줄에 돌아가고, 이 좌석은 다시 제안받지 않는다. 마지막 제안이었으면 줄에서 나간다. 끝까지 끌다가 거절하기를
+     * 되풀이하는 사람이 앞에 몇 명만 있어도 좌석이 마감까지 그 사이를 돌다가 비기 때문이다.
+     */
+    public Assignment decline(Show show, long assignmentId, String userId, Instant now) {
+        Assignment offer = assignment(show, assignmentId, userId);
+        switch (offer.status()) {
+            case OFFERED -> {
+                store.release(requireInTime(show, offer, now), AssignmentStatus.DECLINED, now);
+                if (waiting(show, offer.waitingId(), userId).offers() < maxOffers) {
+                    store.returnToLine(offer.waitingId());
+                } else {
+                    store.leaveLine(offer.waitingId(), WaitingStatus.OFFERED, WaitingStatus.LEFT, now);
+                }
+                offerEmptySeats(show, now);
+            }
+            case DECLINED -> {
+                return offer;
+            }
+            case EXPIRED -> throw expired();
+            case CONFIRMED, CANCELLED -> throw alreadyAnswered();
+        }
+        return assignment(show, assignmentId, userId);
+    }
+
+    /** 확정된 예매를 취소한다. 좌석은 곧바로 다음 사람에게 제안된다. */
+    public Assignment cancel(Show show, long assignmentId, String userId, Instant now) {
+        Assignment ticket = assignment(show, assignmentId, userId);
+        switch (ticket.status()) {
+            case CONFIRMED -> {
+                store.release(ticket, AssignmentStatus.CANCELLED, now);
+                offerEmptySeats(show, now);
+            }
+            case CANCELLED -> {
+                return ticket;
+            }
+            case OFFERED, DECLINED, EXPIRED ->
+                    throw new RelayException(Code.NOT_CONFIRMED, "확정된 예매가 아니라 취소할 수 없습니다.");
+        }
+        return assignment(show, assignmentId, userId);
+    }
+
+    /** 마감이 지난 제안을 {@code limit}개까지 만료하고 그 좌석을 다음 사람에게 넘긴다. 처리한 수를 돌려준다. */
+    public int expireOverdue(Show show, Instant now, int limit) {
+        List<Assignment> overdue = store.findOverdueOffers(show.id(), now, limit);
+        for (Assignment offer : overdue) {
+            if (isOverdue(forgiveOutage(show, offer, now), now)) {
+                expire(offer, now);
+            }
+        }
+        if (!overdue.isEmpty()) {
+            offerEmptySeats(show, now);
+        }
+        return overdue.size();
+    }
+
+    private void expire(Assignment offer, Instant now) {
+        store.release(offer, AssignmentStatus.EXPIRED, now);
+        store.leaveLine(offer.waitingId(), WaitingStatus.OFFERED, WaitingStatus.LAPSED, now);
+    }
+
+    /** 빈 좌석과 받을 수 있는 맨 앞 사람을 짝지어 제안한다. 더 지을 짝이 없을 때까지 되풀이한다. */
+    private void offerEmptySeats(Show show, Instant now) {
+        Optional<Instant> expiresAt = window.expiresAt(now, show.offersCloseAt());
+        if (expiresAt.isEmpty()) {
+            return;
+        }
+        Optional<Match> match = store.nextMatch(show.id());
+        while (match.isPresent()) {
+            store.offer(match.get(), now, expiresAt.get());
+            match = store.nextMatch(show.id());
+        }
+    }
+
+    private void requireOpen(Show show, Instant now) {
+        if (window.expiresAt(now, show.offersCloseAt()).isEmpty()) {
+            throw new RelayException(Code.SHOW_CLOSED, "마감이 가까워 더 이상 대기를 받지 않습니다.");
+        }
+    }
+
+    /** 아직 답할 수 있는 제안이면 돌려주고, 마감이 지났으면 거절한다. */
+    private Assignment requireInTime(Show show, Assignment offer, Instant now) {
+        Assignment open = forgiveOutage(show, offer, now);
+        if (isOverdue(open, now)) {
+            throw expired();
+        }
+        return open;
+    }
+
+    /** 서버가 모두 멈춰 있던 동안 마감이 지난 제안이면 지금 제안한 것처럼 시간을 새로 준다. 공연 마감이 가까워 줄 시간이 없으면 그대로 둔다. */
+    private Assignment forgiveOutage(Show show, Assignment offer, Instant now) {
+        if (now.isBefore(offer.expiresAt().plus(OUTAGE))) {
+            return offer;
+        }
+        return window.expiresAt(now, show.offersCloseAt()).map(until -> store.extend(offer, until)).orElse(offer);
+    }
+
+    private static boolean isOverdue(Assignment offer, Instant now) {
+        return !now.isBefore(offer.expiresAt());
+    }
+
+    private Waiting waiting(Show show, long waitingId, String userId) {
+        return store.findWaiting(waitingId)
+                .filter(found -> found.showId() == show.id() && found.userId().equals(userId))
+                .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "대기를 찾을 수 없습니다."));
+    }
+
+    private Assignment assignment(Show show, long assignmentId, String userId) {
+        return store.findAssignment(assignmentId)
+                .filter(found -> found.showId() == show.id() && found.userId().equals(userId))
+                .orElseThrow(() -> new RelayException(Code.NOT_FOUND, "제안이나 예매를 찾을 수 없습니다."));
+    }
+
+    private static RelayException expired() {
+        return new RelayException(Code.OFFER_EXPIRED, "답할 시간이 지나 좌석이 다음 사람에게 넘어갔습니다.");
+    }
+
+    private static RelayException alreadyAnswered() {
+        return new RelayException(Code.OFFER_ALREADY_ANSWERED, "이미 답한 제안입니다.");
+    }
+}

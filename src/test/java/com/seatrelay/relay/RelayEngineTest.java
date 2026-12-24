@@ -1,0 +1,463 @@
+package com.seatrelay.relay;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.seatrelay.relay.RelayException.Code;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 규칙을 메모리 저장소와 손으로 돌리는 시각으로 확인한다. 좌석이 셋인 매진 공연이고, 답할 시간은 늘 5분이다.
+ */
+class RelayEngineTest {
+
+    private static final Instant START = Instant.parse("2026-12-23T10:00:00Z");
+    private static final Duration WINDOW = Duration.ofMinutes(5);
+
+    private final Show show = new Show(1, "겨울 공연", START.plus(Duration.ofHours(10)));
+    private final InMemoryRelayStore store = new InMemoryRelayStore(show, 3, START.minus(Duration.ofDays(30)));
+    private final RelayEngine engine =
+            new RelayEngine(store, new OfferWindow(Duration.ofMinutes(1), WINDOW, 1), 2);
+
+    private Instant now = START;
+    private int requests;
+
+    @Test
+    void aCancelledSeatIsOfferedToTheHeadOfTheLineAtOnce() {
+        Waiting first = join("kim");
+        join("lee");
+
+        cancel(1);
+
+        Assignment offer = openOffer(first);
+        assertThat(offer.seatId()).isEqualTo(1);
+        assertThat(offer.userId()).isEqualTo("kim");
+        assertThat(offer.offeredAt()).isEqualTo(now);
+        assertThat(offer.expiresAt()).isEqualTo(now.plus(WINDOW));
+        assertThat(status(first)).isEqualTo(WaitingStatus.OFFERED);
+        assertThat(store.hasEmptySeat(show.id())).isFalse();
+    }
+
+    @Test
+    void anAcceptedOfferBecomesATicketAndTheWaitingIsOver() {
+        Waiting kim = join("kim");
+        cancel(1);
+        tick(Duration.ofMinutes(2));
+
+        Assignment ticket = engine.accept(show, openOffer(kim).id(), "kim", now);
+
+        assertThat(ticket.status()).isEqualTo(AssignmentStatus.CONFIRMED);
+        assertThat(ticket.confirmedAt()).isEqualTo(now);
+        assertThat(status(kim)).isEqualTo(WaitingStatus.SEATED);
+    }
+
+    @Test
+    void acceptingAgainReturnsTheSameTicketAndChangesNothing() {
+        Waiting kim = join("kim");
+        cancel(1);
+        long offerId = openOffer(kim).id();
+        Assignment ticket = engine.accept(show, offerId, "kim", now);
+        tick(Duration.ofHours(1));
+
+        assertThat(engine.accept(show, offerId, "kim", now)).isEqualTo(ticket);
+    }
+
+    @Test
+    void theDeadlineItselfIsTooLateAndOneMicrosecondBeforeIsNot() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        cancel(2);
+        Instant deadline = openOffer(kim).expiresAt();
+
+        now = deadline.minusNanos(1_000);
+        engine.accept(show, openOffer(kim).id(), "kim", now);
+        now = deadline;
+        assertRefused(Code.OFFER_EXPIRED, () -> engine.accept(show, openOffer(lee).id(), "lee", now));
+
+        assertThat(status(kim)).isEqualTo(WaitingStatus.SEATED);
+        assertThat(status(lee)).isEqualTo(WaitingStatus.OFFERED);
+    }
+
+    @Test
+    void anExpiredOfferEndsTheWaitingAndMovesTheSeatToTheNextPerson() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        long offerId = openOffer(kim).id();
+        tick(WINDOW);
+
+        assertThat(engine.expireOverdue(show, now, 100)).isEqualTo(1);
+
+        assertThat(store.findAssignment(offerId).orElseThrow().status()).isEqualTo(AssignmentStatus.EXPIRED);
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LAPSED);
+        assertThat(openOffer(lee).seatId()).isEqualTo(1);
+        assertRefused(Code.OFFER_EXPIRED, () -> engine.accept(show, offerId, "kim", now));
+        assertRefused(Code.OFFER_EXPIRED, () -> engine.decline(show, offerId, "kim", now));
+    }
+
+    @Test
+    void nothingExpiresBeforeTheDeadline() {
+        Waiting kim = join("kim");
+        cancel(1);
+        tick(WINDOW.minusNanos(1_000));
+
+        assertThat(engine.expireOverdue(show, now, 100)).isZero();
+        assertThat(status(kim)).isEqualTo(WaitingStatus.OFFERED);
+    }
+
+    @Test
+    void someoneWhoDeclinesKeepsTheirPlaceButNeverSeesThatSeatAgain() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+
+        engine.decline(show, openOffer(kim).id(), "kim", now);
+        assertThat(status(kim)).isEqualTo(WaitingStatus.WAITING);
+        assertThat(openOffer(lee).seatId()).isEqualTo(1);
+
+        // lee가 거절해도 더 앞에 선 kim에게 돌아오지 않는다.
+        engine.decline(show, openOffer(lee).id(), "lee", now);
+        assertThat(store.findOpenOffer(kim.id())).isEmpty();
+        assertThat(store.hasEmptySeat(show.id())).isTrue();
+
+        // 다음 취소표는 여전히 맨 앞인 kim에게 간다.
+        cancel(2);
+        assertThat(openOffer(kim).seatId()).isEqualTo(2);
+        assertThat(store.findOpenOffer(lee.id())).isEmpty();
+    }
+
+    @Test
+    void decliningTheLastOfferMeansLeavingTheLine() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        engine.decline(show, openOffer(kim).id(), "kim", now);
+        engine.accept(show, openOffer(lee).id(), "lee", now);
+        cancel(2);
+        long last = openOffer(kim).id();
+
+        Assignment declined = engine.decline(show, last, "kim", now);
+
+        assertThat(declined.status()).isEqualTo(AssignmentStatus.DECLINED);
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LEFT);
+        assertThat(engine.decline(show, last, "kim", now)).isEqualTo(declined);
+        // 다시 서면 새로 선 것이다. 전에 거절한 좌석도 받을 수 있고, 제안도 처음부터 센다.
+        Waiting again = engine.join(show, "kim", "kim-again", now);
+        assertThat(openOffer(again).seatId()).isEqualTo(2);
+        engine.decline(show, openOffer(again).id(), "kim", now);
+        assertThat(status(again)).isEqualTo(WaitingStatus.WAITING);
+    }
+
+    @Test
+    void decliningOneSeatCanBringAnotherEmptySeatAtOnce() {
+        cancel(1);
+        cancel(2);
+        Waiting kim = engine.join(show, "kim", "kim-1", now);
+        assertThat(openOffer(kim).seatId()).isEqualTo(1);
+
+        engine.decline(show, openOffer(kim).id(), "kim", now);
+
+        assertThat(openOffer(kim).seatId()).isEqualTo(2);
+    }
+
+    @Test
+    void decliningAgainChangesNothingAndAnAnsweredOfferCannotBeAnsweredDifferently() {
+        Waiting kim = join("kim");
+        cancel(1);
+        long offerId = openOffer(kim).id();
+        Assignment declined = engine.decline(show, offerId, "kim", now);
+
+        assertThat(engine.decline(show, offerId, "kim", now)).isEqualTo(declined);
+        assertRefused(Code.OFFER_ALREADY_ANSWERED, () -> engine.accept(show, offerId, "kim", now));
+
+        cancel(2);
+        long second = openOffer(kim).id();
+        engine.accept(show, second, "kim", now);
+        assertRefused(Code.OFFER_ALREADY_ANSWERED, () -> engine.decline(show, second, "kim", now));
+    }
+
+    @Test
+    void joiningWhenASeatIsEmptyBringsAnOfferAtOnce() {
+        cancel(1);
+        assertThat(engine.joinIfFull(show, "kim", "kim-1", now)).isEmpty();
+        assertThat(store.snapshot().waitings()).isEmpty();
+
+        Waiting kim = engine.join(show, "kim", "kim-1", now);
+
+        assertThat(kim.status()).isEqualTo(WaitingStatus.OFFERED);
+        assertThat(openOffer(kim).seatId()).isEqualTo(1);
+    }
+
+    @Test
+    void joiningTwiceKeepsTheFirstPlace() {
+        Waiting kim = join("kim");
+        join("lee");
+
+        assertThat(engine.joinIfFull(show, "kim", "again", now)).contains(kim);
+        assertThat(engine.join(show, "kim", "again", now)).isEqualTo(kim);
+        assertThat(store.snapshot().waitings()).hasSize(2);
+    }
+
+    @Test
+    void aJoinThatWasOnlyToldThePlaceAlreadyHeldIsRememberedToo() {
+        // 전화로 줄을 선 kim이 노트북과 태블릿으로도 줄을 섰고, 전화로 선 자리를 알려 주었다. 그 요청들이 kim이 나간 뒤에 다시 온다.
+        Waiting kim = engine.joinIfFull(show, "kim", "phone", now).orElseThrow();
+        assertThat(engine.joinIfFull(show, "kim", "laptop", now)).contains(kim);
+        assertThat(engine.join(show, "kim", "tablet", now)).isEqualTo(kim);
+        Waiting left = engine.leave(show, kim.id(), "kim", now);
+
+        assertThat(engine.joinIfFull(show, "kim", "laptop", now)).contains(left);
+        assertThat(engine.join(show, "kim", "tablet", now)).isEqualTo(left);
+        assertThat(store.snapshot().waitings()).containsExactly(left);
+    }
+
+    @Test
+    void aJoinThatArrivesAgainLongAfterItIsOverDoesNotPutThePersonBackInLine() {
+        // 첫 요청을 받은 서버가 멈췄고, 프록시가 다른 서버로 다시 보냈다. kim은 줄을 섰다가 나갔다. 이제 멈췄던 서버가 깨어난다.
+        Waiting kim = engine.joinIfFull(show, "kim", "kim-1", now).orElseThrow();
+        Waiting left = engine.leave(show, kim.id(), "kim", now);
+
+        assertThat(engine.joinIfFull(show, "kim", "kim-1", now)).contains(left);
+        cancel(1);
+        assertThat(engine.joinIfFull(show, "kim", "kim-1", now)).contains(left);
+        assertThat(engine.join(show, "kim", "kim-1", now)).isEqualTo(left);
+
+        assertThat(store.snapshot().waitings()).containsExactly(left);
+        // 마음이 바뀌어 다시 누른 것은 새 요청이다.
+        assertThat(engine.join(show, "kim", "kim-2", now).status()).isEqualTo(WaitingStatus.OFFERED);
+    }
+
+    @Test
+    void someoneWhoLapsedCanJoinAgainAtTheBack() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        tick(WINDOW);
+        engine.expireOverdue(show, now, 100);
+
+        Waiting again = join("kim");
+
+        assertThat(again.id()).isGreaterThan(lee.id());
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LAPSED);
+    }
+
+    @Test
+    void joiningAgainAfterTheDeadlineStartsANewPlaceWhetherOrNotTheSweeperHasRun() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        tick(WINDOW);
+
+        // 공유 잠금으로는 만료할 수 없으므로 배타 잠금으로 다시 오라고 한다.
+        assertThat(engine.joinIfFull(show, "kim", "again", now)).isEmpty();
+        Waiting again = engine.join(show, "kim", "again", now);
+
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LAPSED);
+        assertThat(again.id()).isGreaterThan(lee.id());
+        assertThat(again.status()).isEqualTo(WaitingStatus.WAITING);
+        assertThat(openOffer(lee).seatId()).isEqualTo(1);
+    }
+
+    @Test
+    void leavingWithAnOfferInHandPassesTheSeatOn() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        long offerId = openOffer(kim).id();
+
+        assertThat(engine.leave(show, kim.id(), "kim", now).status()).isEqualTo(WaitingStatus.LEFT);
+
+        assertThat(store.findAssignment(offerId).orElseThrow().status()).isEqualTo(AssignmentStatus.DECLINED);
+        assertThat(openOffer(lee).seatId()).isEqualTo(1);
+    }
+
+    @Test
+    void leavingAfterTheDeadlineIsALapseWhetherOrNotTheSweeperHasRun() {
+        Waiting kim = join("kim");
+        cancel(1);
+        long offerId = openOffer(kim).id();
+        tick(WINDOW);
+
+        assertThat(engine.leave(show, kim.id(), "kim", now).status()).isEqualTo(WaitingStatus.LAPSED);
+        assertThat(store.findAssignment(offerId).orElseThrow().status()).isEqualTo(AssignmentStatus.EXPIRED);
+    }
+
+    @Test
+    void leavingAnEndedWaitingChangesNothing() {
+        Waiting kim = join("kim");
+        cancel(1);
+        engine.accept(show, openOffer(kim).id(), "kim", now);
+
+        assertThat(engine.leave(show, kim.id(), "kim", now).status()).isEqualTo(WaitingStatus.SEATED);
+    }
+
+    @Test
+    void aSeatWonFromTheLineCanBeCancelledAndMovesOnAgain() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        long ticketId = openOffer(kim).id();
+        engine.accept(show, ticketId, "kim", now);
+
+        Assignment cancelled = engine.cancel(show, ticketId, "kim", now);
+
+        assertThat(cancelled.status()).isEqualTo(AssignmentStatus.CANCELLED);
+        assertThat(engine.cancel(show, ticketId, "kim", now)).isEqualTo(cancelled);
+        assertThat(openOffer(lee).seatId()).isEqualTo(1);
+        assertRefused(Code.OFFER_ALREADY_ANSWERED, () -> engine.accept(show, ticketId, "kim", now));
+    }
+
+    @Test
+    void onlyAConfirmedTicketCanBeCancelled() {
+        Waiting kim = join("kim");
+        cancel(1);
+
+        assertRefused(Code.NOT_CONFIRMED, () -> engine.cancel(show, openOffer(kim).id(), "kim", now));
+    }
+
+    @Test
+    void anOfferNeverOutlivesTheCloseAndNearTheCloseThereAreNone() {
+        Waiting kim = join("kim");
+        join("lee");
+        now = show.offersCloseAt().minus(Duration.ofMinutes(3));
+        cancel(1);
+        assertThat(openOffer(kim).expiresAt()).isEqualTo(show.offersCloseAt());
+
+        now = show.offersCloseAt().minusSeconds(30);
+        cancel(2);
+
+        assertThat(store.hasEmptySeat(show.id())).isTrue();
+        assertRefused(Code.SHOW_CLOSED, () -> engine.joinIfFull(show, "park", "park-1", now));
+        assertRefused(Code.SHOW_CLOSED, () -> engine.join(show, "park", "park-1", now));
+    }
+
+    @Test
+    void someoneAlreadyInLineIsToldTheirPlaceEvenWhenNobodyNewCanJoin() {
+        Waiting kim = join("kim");
+        now = show.offersCloseAt().minusSeconds(30);
+
+        assertThat(engine.joinIfFull(show, "kim", "again", now)).contains(kim);
+        assertThat(engine.join(show, "kim", "once more", now)).isEqualTo(kim);
+    }
+
+    @Test
+    void anOfferThatRanOutWhileEveryServerWasDownGetsItsTimeBack() {
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        Instant deadline = openOffer(kim).expiresAt();
+        tick(WINDOW.plus(RelayEngine.OUTAGE));
+
+        assertThat(engine.expireOverdue(show, now, 100)).isEqualTo(1);
+
+        assertThat(now).isAfterOrEqualTo(deadline.plus(RelayEngine.OUTAGE));
+        assertThat(status(kim)).isEqualTo(WaitingStatus.OFFERED);
+        assertThat(openOffer(kim).expiresAt()).isEqualTo(now.plus(WINDOW));
+        assertThat(store.findOpenOffer(lee.id())).isEmpty();
+        assertThat(engine.expireOverdue(show, now, 100)).isZero();
+        // 새로 받은 시간마저 넘기면 이번에는 만료다.
+        tick(WINDOW);
+        engine.expireOverdue(show, now, 100);
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LAPSED);
+    }
+
+    @Test
+    void theFirstRequestAfterAnOutageIsNotTooLateWhetherOrNotTheSweeperHasRun() {
+        List<Waiting> line = List.of(join("accepts"), join("declines"), join("leaves"), join("joins again"));
+        cancel(1);
+        cancel(2);
+        cancel(3);
+        tick(WINDOW.plus(RelayEngine.OUTAGE));
+
+        engine.accept(show, openOffer(line.get(0)).id(), "accepts", now);
+        engine.decline(show, openOffer(line.get(1)).id(), "declines", now);
+        engine.leave(show, line.get(2).id(), "leaves", now);
+
+        assertThat(line.subList(0, 3)).extracting(this::status)
+                .containsExactly(WaitingStatus.SEATED, WaitingStatus.OFFERED, WaitingStatus.LEFT);
+        // 거절한 좌석은 네 번째 사람에게, 나간 사람의 좌석은 거절하고 맨 앞에 남은 사람에게 갔다.
+        assertThat(openOffer(line.get(3)).seatId()).isEqualTo(2);
+        assertThat(openOffer(line.get(1)).seatId()).isEqualTo(3);
+
+        tick(WINDOW.plus(RelayEngine.OUTAGE));
+        assertThat(engine.joinIfFull(show, "joins again", "again", now)).isEmpty();
+        assertThat(engine.join(show, "joins again", "again", now).id()).isEqualTo(line.get(3).id());
+        assertThat(openOffer(line.get(3)).expiresAt()).isEqualTo(now.plus(WINDOW));
+    }
+
+    @Test
+    void aLittleLateIsJustLateAndSoIsAnOutageThatLastedUntilTheClose() {
+        Waiting kim = join("kim");
+        cancel(1);
+        tick(WINDOW.plus(RelayEngine.OUTAGE).minusNanos(1_000));
+        assertRefused(Code.OFFER_EXPIRED, () -> engine.accept(show, openOffer(kim).id(), "kim", now));
+        engine.expireOverdue(show, now, 100);
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LAPSED);
+
+        Waiting lee = engine.join(show, "lee", "lee-1", now);
+        now = show.offersCloseAt().minusSeconds(30);
+        engine.expireOverdue(show, now, 100);
+        assertThat(status(lee)).isEqualTo(WaitingStatus.LAPSED);
+    }
+
+    @Test
+    void otherPeoplesThingsLookLikeTheyDoNotExist() {
+        Waiting kim = join("kim");
+        cancel(1);
+        long offerId = openOffer(kim).id();
+        Show other = new Show(2, "다른 공연", show.offersCloseAt());
+
+        assertRefused(Code.NOT_FOUND, () -> engine.accept(show, offerId, "lee", now));
+        assertRefused(Code.NOT_FOUND, () -> engine.decline(show, offerId, "lee", now));
+        assertRefused(Code.NOT_FOUND, () -> engine.cancel(show, 2, "lee", now));
+        assertRefused(Code.NOT_FOUND, () -> engine.leave(show, kim.id(), "lee", now));
+        assertRefused(Code.NOT_FOUND, () -> engine.accept(other, offerId, "kim", now));
+        assertRefused(Code.NOT_FOUND, () -> engine.accept(show, 999, "kim", now));
+    }
+
+    @Test
+    void manyOverdueOffersMoveToTheNextPeopleInOrder() {
+        List<Waiting> line = List.of(join("a"), join("b"), join("c"), join("d"), join("e"), join("f"));
+        cancel(1);
+        cancel(2);
+        cancel(3);
+        tick(WINDOW);
+
+        assertThat(engine.expireOverdue(show, now, 100)).isEqualTo(3);
+
+        assertThat(line.subList(0, 3)).extracting(this::status).containsOnly(WaitingStatus.LAPSED);
+        assertThat(line.subList(3, 6)).extracting(waiting -> openOffer(waiting).seatId()).containsExactly(1L, 2L, 3L);
+    }
+
+    private Waiting join(String userId) {
+        tick(Duration.ofMillis(1));
+        return engine.joinIfFull(show, userId, "request-" + ++requests, now).orElseThrow();
+    }
+
+    /** 처음 예매한 사람이 취소한다. 처음 표의 배정 번호는 좌석 번호와 같다. */
+    private void cancel(long seatId) {
+        engine.cancel(show, seatId, "buyer-" + seatId, now);
+    }
+
+    private Assignment openOffer(Waiting waiting) {
+        return store.findOpenOffer(waiting.id()).orElseThrow();
+    }
+
+    private WaitingStatus status(Waiting waiting) {
+        return store.findWaiting(waiting.id()).orElseThrow().status();
+    }
+
+    private void tick(Duration time) {
+        now = now.plus(time);
+    }
+
+    private static void assertRefused(Code code, ThrowingCallable request) {
+        assertThatThrownBy(request)
+                .isInstanceOfSatisfying(RelayException.class, e -> assertThat(e.code()).isEqualTo(code));
+    }
+}

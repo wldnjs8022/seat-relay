@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 470" width="760" height="470" role="img" aria-labelledby="t d">
+<title id="t">답할 시간에 따라 비는 좌석과 늦는 사람</title>
+<desc id="d">고정 시간은 짧으면 늦는 사람이, 길면 빈 좌석이 늘어난다. 남은 시간의 절반을 주면 빈 좌석은 10퍼센트쯤에 머물고 늦는 사람만 30퍼센트에서 5퍼센트로 줄어든다.</desc>
+<style>
+text{font-family:system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;fill:#191919}
+.t{font-size:17px;font-weight:600}.s{font-size:13px;fill:#666}.a{font-size:12.5px;fill:#666}.n{font-size:12.5px;font-variant-numeric:tabular-nums;fill:#666}
+.l{font-size:13px}.b{font-size:13px;font-weight:600}
+</style>
+<rect width="760" height="470" rx="10" fill="#ffffff"/>
+<text class="t" x="22" y="32">남은 시간의 절반을 주면 빈 좌석은 거의 그대로인데 늦는 사람이 줄어든다</text>
+<text class="s" x="22" y="53">답할 시간을 바꿔 가며 돌린 시뮬레이션. 열두 상황의 평균이고, 왼쪽 아래로 갈수록 좋다</text>
+<g transform="translate(22,74)"><circle cx="5" cy="-4" r="5" fill="#f47230"/><text class="l" x="16" y="0">고정 시간</text><circle cx="97" cy="-4" r="5" fill="#257de0"/><text class="l" x="108" y="0">남은 시간의 절반 (2분부터 정해 둔 최대까지)</text></g>
+<line x1="66" x2="732" y1="412.0" y2="412.0" stroke="#bdbdbd"/>
+<text class="n" x="56" y="416.0" text-anchor="end">0%</text>
+<line x1="66" x2="732" y1="305.3" y2="305.3" stroke="#e8e8e8"/>
+<text class="n" x="56" y="309.3" text-anchor="end">20%</text>
+<line x1="66" x2="732" y1="198.7" y2="198.7" stroke="#e8e8e8"/>
+<text class="n" x="56" y="202.7" text-anchor="end">40%</text>
+<line x1="66" x2="732" y1="92.0" y2="92.0" stroke="#e8e8e8"/>
+<text class="n" x="56" y="96.0" text-anchor="end">60%</text>
+<text class="n" x="66.0" y="432" text-anchor="middle">0%</text>
+<text class="n" x="199.2" y="432" text-anchor="middle">5%</text>
+<text class="n" x="332.4" y="432" text-anchor="middle">10%</text>
+<text class="n" x="465.6" y="432" text-anchor="middle">15%</text>
+<text class="n" x="598.8" y="432" text-anchor="middle">20%</text>
+<text class="n" x="732.0" y="432" text-anchor="middle">25%</text>
+<text class="a" x="399.0" y="456" text-anchor="middle">끝내 비어 버린 취소표</text>
+<text class="a" transform="translate(20,252.0) rotate(-90)" text-anchor="middle">받으려 했지만 늦은 사람</text>
+<polyline fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="301.5,105.5 327.0,170.5 354.0,206.7 378.7,230.7 424.2,262.5 508.8,311.4 600.7,351.9 691.4,384.5"/>
+<circle cx="301.5" cy="105.5" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="327.0" cy="170.5" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="354.0" cy="206.7" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="378.7" cy="230.7" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="424.2" cy="262.5" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="508.8" cy="311.4" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="600.7" cy="351.9" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="691.4" cy="384.5" r="5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<polyline fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="329.5,250.5 333.8,295.5 335.2,332.3 336.7,361.3 339.8,383.1"/>
+<circle cx="329.5" cy="250.5" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="333.8" cy="295.5" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="335.2" cy="332.3" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="336.7" cy="361.3" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="339.8" cy="383.1" r="5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text class="l" x="313.5" y="109.5">5분</text>
+<text class="l" x="339.0" y="174.5">10분</text>
+<text class="l" x="366.0" y="210.7">15분</text>
+<text class="l" x="390.7" y="234.7">20분</text>
+<text class="l" x="436.2" y="262.5">30분</text>
+<text class="l" x="520.8" y="311.4">1시간</text>
+<text class="l" x="612.7" y="351.9">2시간</text>
+<text class="l" x="703.4" y="384.5">4시간</text>
+<text class="l" x="317.5" y="254.5" text-anchor="end">최대 30분</text>
+<text class="l" x="321.8" y="299.5" text-anchor="end">최대 1시간</text>
+<text class="l" x="323.2" y="336.3" text-anchor="end">최대 2시간</text>
+<text class="l" x="324.7" y="365.3" text-anchor="end">최대 4시간</text>
+<text class="b" x="327.8" y="387.1" text-anchor="end">고른 값: 최대 8시간</text>
+</svg>

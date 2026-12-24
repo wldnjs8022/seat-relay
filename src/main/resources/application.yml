@@ -1,0 +1,63 @@
+# 노트북에서 docker compose up -d db 로 띄운 PostgreSQL에 붙는 로컬 개발용 기본값이다.
+server:
+  port: 8090
+  # 로컬 시연용 서버라서 이 컴퓨터 안에서만 접속할 수 있게 한다. compose는 컨테이너 안에서만 0.0.0.0으로 바꾼다.
+  address: 127.0.0.1
+  tomcat:
+    # 서버가 받아 주기를 기다리는 연결의 수. 등록이 한꺼번에 몰리면 기본값(100)으로는 천 건에도 넘친다. 넘친 연결은 1초가 지나야 다시 시도되는데,
+    # nginx는 그 전에 서버가 죽은 것으로 보고(proxy_connect_timeout) 다른 공연의 요청까지 502로 돌려보낸다.
+    accept-count: 4096
+
+spring:
+  application:
+    name: seat-relay
+  threads:
+    virtual:
+      # 막힌 공연의 문 앞에서 기다리는 요청이 톰캣 스레드를 다 쥐지 않게 한다.
+      enabled: true
+  datasource:
+    url: jdbc:postgresql://localhost:5434/relay
+    username: relay
+    password: relay
+    hikari:
+      maximum-pool-size: 20
+      # 빈 연결을 이만큼(밀리초) 기다려도 없으면 503으로 답한다. 막힌 요청 하나는 문(2초, RelayService)과 공연 잠금(2초)을 기다리고,
+      # 연결은 많으면 세 번 빌린다. 더한 5.8초가 nginx가 기다리는 6초(proxy.conf)보다 짧아야 한다. 길면 공연 하나가 막혔을 뿐인데
+      # nginx가 멀쩡한 서버들을 죽은 것으로 보고, 다른 공연의 요청까지 돌려보낸다.
+      connection-timeout: 600
+      # 쉬던 연결은 살아 있는지 물어보고 내준다. 답을 이만큼(밀리초) 기다린다. DB가 멈추면 연결 둘에 차례로 물어보고 1초 뒤에 503으로
+      # 답한다. 기본값(5초)이면 5초가 걸린다.
+      validation-timeout: 500
+      data-source-properties:
+        # 살아 있지만 멈춘 서버가 공연 잠금을 쥐고 있지 못하게 한다. DB가 그 연결을 끊으면 잠금도 풀린다.
+        # 잠금을 기다리는 쪽(2초)은 멈춘 연결이 끊기는 것(1.5초)보다 오래 기다려야 이어받는다. 끊길 듯 말 듯 자꾸 멈추는
+        # 서버는 앞의 둘에 걸리지 않으므로 트랜잭션 하나의 길이(4초)도 묶는다.
+        options: -c idle_in_transaction_session_timeout=1500ms -c lock_timeout=2s -c transaction_timeout=4s
+        # DB가 답하지 않을 때 영영 기다리지 않는다(초).
+        connectTimeout: 3
+        socketTimeout: 10
+  flyway:
+    # 테이블을 바꾸는 일에는 위의 제한 시간을 걸지 않는다. 걸리면 1.5초가 넘는 변경은 되돌려지고 서버가 뜨지 못한다. 사용자를 여기에 따로 적어 두면
+    # 연결 풀을 쓰지 않고 새로 연결한다.
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+relay:
+  # 응답 헤더 X-Served-By에 적힌다. 컨테이너에서는 호스트 이름(app-1, app-2)이다.
+  server-name: ${HOSTNAME:local}
+  # 한 사람에게 답할 시간. 공연 마감까지 남은 시간을 rounds명이 나눠 갖는다고 보고 한 사람 몫을 주되, min보다 짧거나 max보다 길게 주지
+  # 않는다. min도 남지 않았으면 제안하지 않는다. 이 값을 고른 까닭은 docs/adr/0002-offer-window.md에 있다.
+  offer-window:
+    min: 2m
+    max: 8h
+    rounds: 2
+  # 한 번 줄을 서서 받을 수 있는 제안의 수. 마지막 제안을 거절하면 줄에서 빠진다.
+  max-offers: 2
+  # 마감이 지난 제안을 찾아 도는 간격. 앞 차례가 끝나고 이만큼 쉰 뒤 다시 돈다. 5초보다 길면 뜨지 않는다.
+  sweep-interval: 500ms

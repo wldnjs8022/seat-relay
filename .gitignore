@@ -1,0 +1,21 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE, 도구별 로컬 설정
+.idea/
+*.iml
+out/
+bin/
+.vscode/
+.claude/
+
+# Java
+*.class
+hs_err_pid*
+
+# OS, logs, secrets
+.DS_Store
+*.log
+.env

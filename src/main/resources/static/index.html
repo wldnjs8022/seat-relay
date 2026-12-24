@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>취소표 릴레이</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111318'/%3E%3Crect x='7' y='9' width='8' height='14' rx='2.5' fill='%23fff'/%3E%3Crect x='17' y='9' width='8' height='14' rx='2.5' fill='%23ff5c35'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>취소표 릴레이</h1>
+    <label class="show-pick">
+      <span class="sr-only">공연</span>
+      <select id="shows"></select>
+    </label>
+    <p class="close-in"><span id="close-label">제안 마감까지</span> <strong id="close-in" class="num">-</strong></p>
+    <ul id="servers" class="servers" aria-label="응답한 서버"></ul>
+  </header>
+
+  <main id="board" class="board" hidden>
+    <section class="panel seats-panel" aria-labelledby="seats-title">
+      <div class="panel-head">
+        <h2 id="seats-title">좌석</h2>
+        <div class="demo">
+          <button type="button" id="cancel-one">무작위 취소</button>
+          <button type="button" id="join-ten">대기 10명 추가</button>
+          <button type="button" id="auto" class="primary" aria-pressed="false">자동 시연 시작</button>
+        </div>
+      </div>
+      <div id="me" class="me"></div>
+      <p class="stage" aria-hidden="true">무대</p>
+      <div id="seats" class="seats"></div>
+      <ul class="legend">
+        <li><i class="swatch sold"></i>처음 예매 <b id="n-sold" class="num">0</b></li>
+        <li><i class="swatch offered"></i>제안 중 <b id="n-offered" class="num">0</b></li>
+        <li><i class="swatch won"></i>이어받음 <b id="n-won" class="num">0</b></li>
+        <li><i class="swatch empty"></i>빈 좌석 <b id="n-empty" class="num">0</b></li>
+      </ul>
+      <div class="relay-log">
+        <h3 id="relay-title">좌석을 누르면 거쳐 간 사람들이 보입니다</h3>
+        <ol id="relay"></ol>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="offers-title">
+      <div class="panel-head">
+        <h2 id="offers-title">답을 기다리는 제안</h2>
+      </div>
+      <ul id="offers" class="offers"></ul>
+      <div class="panel-head line-head">
+        <h2>대기 줄</h2>
+        <span class="count num" id="n-waiting">0명</span>
+      </div>
+      <ol id="line" class="line"></ol>
+    </section>
+
+    <section class="panel" aria-labelledby="moves-title">
+      <div class="panel-head">
+        <h2 id="moves-title">방금 일어난 일</h2>
+      </div>
+      <ol id="moves" class="moves"></ol>
+    </section>
+  </main>
+
+  <main id="start" class="start" hidden>
+    <h2>아직 공연이 없습니다</h2>
+    <p>좌석 72개가 모두 팔린 공연을 하나 만들고, 취소표가 어떻게 넘어가는지 보세요.</p>
+    <button type="button" id="create" class="primary">시연 공연 만들기</button>
+  </main>
+
+  <p id="toast" class="toast" role="status" aria-live="polite"></p>
+</body>
+</html>
