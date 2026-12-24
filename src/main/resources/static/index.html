@@ -25,7 +25,7 @@
         <h2 id="seats-title">좌석</h2>
         <div class="demo">
           <button type="button" id="cancel-one">무작위 취소</button>
-          <button type="button" id="join-ten">대기 10명 추가</button>
+          <button type="button" id="join-ten">대기 10팀 추가</button>
           <button type="button" id="auto" class="primary" aria-pressed="false">자동 시연 시작</button>
         </div>
       </div>
@@ -39,7 +39,10 @@
         <li><i class="swatch empty"></i>빈 좌석 <b id="n-empty" class="num">0</b></li>
       </ul>
       <div class="relay-log">
-        <h3 id="relay-title">좌석을 누르면 거쳐 간 사람들이 보입니다</h3>
+        <div class="relay-head">
+          <h3 id="relay-title">좌석을 누르면 거쳐 간 사람들이 보이고, 그 예매를 취소해 볼 수 있습니다</h3>
+          <button type="button" id="cancel-seat" hidden></button>
+        </div>
         <ol id="relay"></ol>
       </div>
     </section>
@@ -51,7 +54,7 @@
       <ul id="offers" class="offers"></ul>
       <div class="panel-head line-head">
         <h2>대기 줄</h2>
-        <span class="count num" id="n-waiting">0명</span>
+        <span class="count num" id="n-waiting">0팀</span>
       </div>
       <ol id="line" class="line"></ol>
     </section>

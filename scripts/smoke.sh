@@ -50,4 +50,22 @@ expect "같은 수락을 다시 보냈을 때의 답" CONFIRMED "$(call lee POST
 expect "A1의 주인" lee "$(call nobody GET "/shows/$show" | jq -r '.seats[0].userId')"
 
 docker compose up -d --wait "$maker" > /dev/null 2>&1
+
+# 둘이 온 kim이 앞이고 혼자 온 lee가 뒤다. 두 자리가 하나씩 취소되면 먼저 난 자리는 lee에게 간다. lee가 거절해 두 자리가 모이면 kim이 한꺼번에
+# 받는다.
+show=$(call nobody POST /shows '{"title": "일행", "rows": 1, "seatsPerRow": 2, "closesInMinutes": 30}' | jq .id)
+kim=$(call kim POST "/shows/$show/waitings" '{"partySize": 2}' | jq .waitingId)
+lee=$(call lee POST "/shows/$show/waitings" | jq .waitingId)
+tickets=$(call nobody GET "/shows/$show" | jq -r '.seats[] | "\(.userId) \(.assignmentId)"')
+while read -r buyer ticket; do
+  call "$buyer" POST "/assignments/$ticket/cancel" > /dev/null
+done <<< "$tickets"
+expect "한 자리씩 났을 때 둘이 온 앞사람의 상태" WAITING "$(call kim GET "/waitings/$kim" | jq -r .status)"
+expect "먼저 난 자리를 제안받은 뒷사람의 좌석" A1 "$(call lee GET "/waitings/$lee" | jq -r '.offer.seats | join(" ")')"
+offer=$(call lee GET "/waitings/$lee" | jq .offer.assignmentId)
+call lee POST "/assignments/$offer/decline" > /dev/null
+expect "두 자리가 모이자 앞사람이 제안받은 좌석" "A1 A2" "$(call kim GET "/waitings/$kim" | jq -r '.offer.seats | join(" ")')"
+offer=$(call kim GET "/waitings/$kim" | jq .offer.assignmentId)
+call kim POST "/assignments/$offer/accept" > /dev/null
+expect "A1과 A2의 주인" "kim kim" "$(call nobody GET "/shows/$show" | jq -r '[.seats[].userId] | join(" ")')"
 echo "통과"

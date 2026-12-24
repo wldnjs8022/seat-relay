@@ -112,8 +112,8 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
 }
 .me p { flex: 1; min-width: 0; color: var(--ink-2); }
 .me p b { color: var(--ink); font-weight: 650; }
-.me form { display: flex; gap: 6px; }
-.me input { width: 120px; }
+.me form { display: flex; gap: 6px; min-width: 0; }
+.me input { width: 120px; min-width: 0; }
 .me.my-turn { background: var(--offer-soft); }
 .me.my-turn p, .me.my-turn p b { color: var(--ink); }
 
@@ -127,7 +127,7 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
   color: var(--ink-3);
   border-bottom: 2px solid var(--rule);
 }
-.seats { display: grid; gap: 6px; }
+.seats { --gap: 6px; display: grid; gap: var(--gap); isolation: isolate; }
 .seat {
   position: relative;
   min-height: 0;
@@ -142,6 +142,9 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
   overflow: hidden;
 }
 .seat span { position: relative; }
+/* 한 사람이 함께 쥔 좌석은 사이를 메워 한 덩어리로 보인다. */
+.seat.with-next { margin-right: calc(-1 * var(--gap)); border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.seat.with-prev { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .seat.won { background: var(--won); color: var(--on-won); font-weight: 650; }
 .seat.empty { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink-3); color: var(--ink-2); }
 .seat.offered { background: var(--offer-soft); color: var(--ink); font-weight: 650; }
@@ -154,7 +157,9 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
   transform-origin: bottom;
   transform: scaleY(var(--left, 1));
 }
-.seat.selected { outline: 2px solid var(--ink); outline-offset: 2px; }
+/* 한 덩어리인 옆 좌석이 테두리를 가리지 않게 한다. */
+.seat.selected { outline: 2px solid var(--ink); outline-offset: 2px; z-index: 1; }
+.seat:focus-visible { z-index: 2; }
 @media (prefers-reduced-motion: no-preference) {
   .seat.just-won { animation: caught .5s ease-out; }
   @keyframes caught { 0% { transform: scale(1.18); } 100% { transform: scale(1); } }
@@ -171,6 +176,7 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
 /* 좌석 하나의 릴레이 */
 .relay-log { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--rule); min-height: 92px; }
 .relay-log h3 { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.relay-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; }
 .relay-log h3 b { color: var(--ink); font-weight: 650; }
 #relay { display: flex; flex-wrap: wrap; row-gap: 8px; margin-top: 10px; }
 #relay li { position: relative; padding: 5px 11px; border-radius: 9px; background: var(--bg); font-size: 14px; }
@@ -230,7 +236,9 @@ li.nothing { background: none !important; padding-left: 0 !important; }
 .line li { display: flex; gap: 10px; padding: 5px 2px; border-bottom: 1px solid var(--rule); color: var(--ink-2); }
 .line li:last-child { border-bottom: 0; }
 .line li b { min-width: 58px; font-weight: 600; color: var(--ink); }
-.line li em { margin-left: auto; font-style: normal; font-size: 13px; color: var(--won-text); }
+.line li span { flex: 1; }
+.line li i { font-style: normal; }
+.line li em { font-style: normal; font-size: 13px; color: var(--won-text); }
 
 /* 움직임 */
 .moves { max-height: 640px; overflow: hidden; }
@@ -272,7 +280,7 @@ li.nothing { background: none !important; padding-left: 0 !important; }
   .board { grid-template-columns: minmax(0, 1fr); padding: 0 12px 12px; }
   .seats-panel .panel-head { flex-wrap: wrap; }
   .demo { justify-content: flex-start; }
-  .seats { gap: 3px; }
+  .seats { --gap: 3px; }
   .seat { height: 32px; font-size: 10px; border-radius: 5px; }
   .me { flex-wrap: wrap; }
   .me p { flex-basis: 100%; }
