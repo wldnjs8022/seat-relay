@@ -17,8 +17,8 @@ public class BoardReader {
     private static final int LINE_SHOWN = 30;
     private static final int MOVES_SHOWN = 40;
     /**
-     * 줄 선 사람은 여기까지만 센다. 줄이 10만 명일 때 끝까지 세면 한 번에 9ms쯤 걸린다. 그중 천 명만 화면을 켜 두고 1초마다 물어도 DB가 세는
-     * 일로 바빠져서, 마감이 지난 제안을 제때 넘기지 못했다.
+     * 줄 선 사람은 여기까지만 센다. 줄이 10만 명일 때 끝까지 세면 한 번에 4ms쯤 걸린다. 그중 천 명만 화면을 켜 두고 1초마다 물어도, CPU 두
+     * 개를 준 DB가 세는 일로 바빠져서 마감이 지난 제안을 제때 넘기지 못했다.
      */
     private static final int COUNTED = 1000;
 
