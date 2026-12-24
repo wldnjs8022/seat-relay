@@ -79,7 +79,7 @@ stateDiagram-v2
   - `UNIQUE (seat_id) WHERE status IN ('OFFERED', 'CONFIRMED')`: P1
   - `UNIQUE (waiting_id) WHERE status = 'OFFERED'`: 한 사람이 받아 둔 제안은 하나뿐이다
   - `UNIQUE (seat_id, waiting_id)`: 같은 좌석을 같은 대기에게 두 번 제안하지 않는다
-  - `CHECK (confirmed_at < expires_at)`, `CHECK (status <> 'EXPIRED' OR ended_at >= expires_at)`: P3
+  - `CHECK (confirmed_at < expires_at)`, `CHECK (status <> 'DECLINED' OR ended_at < expires_at)`, `CHECK (status <> 'EXPIRED' OR ended_at >= expires_at)`: P3
   - 상태와 시각을 묶은 `CHECK` 셋: 제안에는 마감이, 확정된 적이 있으면 `confirmed_at`이, 끝났으면 `ended_at`이 꼭 있다
   - `(show_id, seat_id)`와 `(show_id, waiting_id)` 복합 외래 키: 다른 공연의 좌석이나 대기와 섞이지 않는다
 

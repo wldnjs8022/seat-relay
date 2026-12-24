@@ -70,6 +70,8 @@ class ConstraintsTest {
     void anAnswerComesBeforeTheDeadlineAndAnExpiryAfterIt() {
         assertRefused("accepted_in_time", () ->
                 update("UPDATE assignments SET status = 'CONFIRMED', confirmed_at = expires_at WHERE id = :id", toKim));
+        assertRefused("declined_in_time", () ->
+                update("UPDATE assignments SET status = 'DECLINED', ended_at = expires_at WHERE id = :id", toKim));
         assertRefused("expired_after_deadline", () -> update("""
                 UPDATE assignments SET status = 'EXPIRED', ended_at = expires_at - interval '1 microsecond' WHERE id = :id
                 """, toKim));

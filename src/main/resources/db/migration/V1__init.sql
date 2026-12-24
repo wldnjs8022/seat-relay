@@ -75,8 +75,9 @@ CREATE TABLE assignments (
         CHECK ((waiting_id IS NULL) = (offered_at IS NULL) AND (waiting_id IS NULL) = (expires_at IS NULL)),
     CONSTRAINT confirmed_has_confirmed_at CHECK ((status IN ('CONFIRMED', 'CANCELLED')) = (confirmed_at IS NOT NULL)),
     CONSTRAINT over_has_ended_at CHECK ((status IN ('OFFERED', 'CONFIRMED')) = (ended_at IS NULL)),
-    -- 마감 전의 수락만 받고, 만료는 마감 뒤에만 한다.
+    -- 수락과 거절은 마감 전에만 받고, 만료는 마감 뒤에만 한다.
     CONSTRAINT accepted_in_time CHECK (confirmed_at < expires_at),
+    CONSTRAINT declined_in_time CHECK (status <> 'DECLINED' OR ended_at < expires_at),
     CONSTRAINT expired_after_deadline CHECK (status <> 'EXPIRED' OR ended_at >= expires_at)
 );
 
