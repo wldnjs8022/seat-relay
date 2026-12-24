@@ -56,6 +56,11 @@ final class LabDatabase implements AutoCloseable {
         serviceTransactions = new JdbcTransactionManager(service);
     }
 
+    /** 연결을 모두 SERIALIZABLE로 연다. 트랜잭션마다 바꾸면 SQL이 둘씩 더 오간다. 데이터베이스를 처음 쓰기 전에 부른다. */
+    void serializable() {
+        pool.setTransactionIsolation("TRANSACTION_SERIALIZABLE");
+    }
+
     /**
      * DB가 되돌린 트랜잭션.
      *

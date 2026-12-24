@@ -183,6 +183,7 @@ final class WithoutShowLock implements Contender {
         return offered;
     }
 
+    /** 이 구현의 쿼리처럼, 빈 좌석이 없으면 줄을 읽지 않는다. 읽으면 SERIALIZABLE에서 등록끼리도 부딪쳐 재시도가 여덟 배로 는다. */
     private Optional<Pair> nextPair(long showId) {
         return way.rowLock() == RowLock.SKIP ? skipToNextPair(showId) : jdbc.sql("""
                         SELECT w.show_id, s.id AS seat_id, w.id AS waiting_id, w.user_id
@@ -190,6 +191,7 @@ final class WithoutShowLock implements Contender {
                         JOIN seats s ON s.show_id = w.show_id AND s.empty_since IS NOT NULL
                         WHERE w.show_id = :showId AND w.status = 'WAITING'
                           AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.waiting_id = w.id AND a.seat_id = s.id)
+                          AND EXISTS (SELECT 1 FROM seats WHERE show_id = :showId AND empty_since IS NOT NULL)
                         ORDER BY w.id, s.empty_since, s.id
                         LIMIT 1
                         """ + (way.rowLock() == RowLock.WAIT ? "FOR UPDATE OF w, s" : ""))
