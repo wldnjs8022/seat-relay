@@ -37,7 +37,7 @@ tasks.named('test') {
     }
 }
 
-// 실험. 다 돌리는 데 20분 가까이 걸려서 빌드에는 넣지 않고 이름을 불러 돌린다(./gradlew raceLab). 결과는 docs/results에 쓴다.
+// 실험. 다 돌리는 데 20분 남짓 걸려서 빌드에는 넣지 않고 이름을 불러 돌린다(./gradlew raceLab). 결과는 docs/results에 쓴다.
 ['race', 'cost', 'window', 'crash'].each { lab ->
     tasks.register("${lab}Lab", Test) {
         group = 'lab'

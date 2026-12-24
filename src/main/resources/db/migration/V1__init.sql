@@ -84,7 +84,7 @@ CREATE TABLE assignments (
 CREATE UNIQUE INDEX assignments_one_live_per_seat ON assignments (seat_id) WHERE status IN ('OFFERED', 'CONFIRMED');
 -- 한 사람이 받아 둔 제안은 하나뿐이다.
 CREATE UNIQUE INDEX assignments_one_open_offer_per_waiting ON assignments (waiting_id) WHERE status = 'OFFERED';
--- 같은 좌석을 같은 대기에게 두 번 제안하지 않는다. 좌석이 앞이어야 다음 사람을 고르는 쿼리가 빈 좌석마다 테이블을 다 훑지 않는다.
+-- 같은 좌석을 같은 대기에게 두 번 제안하지 않는다. 다음 사람을 고르는 쿼리도 이 인덱스로, 그 사람에게 이미 제안했던 좌석을 거른다.
 CREATE UNIQUE INDEX assignments_never_same_seat_twice ON assignments (seat_id, waiting_id);
 -- 스위퍼가 마감이 지난 제안을 찾는다.
 CREATE INDEX assignments_deadline ON assignments (expires_at) WHERE status = 'OFFERED';
