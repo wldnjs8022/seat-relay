@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -30,6 +31,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
@@ -37,9 +39,11 @@ import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
@@ -50,11 +54,11 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 실험 2. 공연 잠금 때문에 얼마나 느려지나. 등록이 몰릴 때와 만료가 밀렸을 때를 잰다.
+ * 실험 2. 공연 잠금 때문에 얼마나 느려지나. 등록이 쉬지 않고 들어올 때, 줄이 막 열렸을 때, 등록이 한꺼번에 몰릴 때, 만료가 밀렸을 때를 잰다.
  *
- * <p>등록이 몰릴 때는 서비스 둘로 서버 두 대를 흉내 내고, 한 공연에 쉬지 않고 등록한다. 서비스는 그대로 두고 공연 잠금만 바꾸거나, 잠금을 빼고
+ * <p>등록을 보내는 셋은 서비스 둘로 서버 두 대를 흉내 낸다. 쉬지 않고 들어올 때는 서비스를 그대로 두고 공연 잠금만 바꾸거나, 잠금을 빼고
  * SERIALIZABLE에 맡긴다. 두 방법에서 서버 안의 문을 빼 보기도 한다. 취소를 하나씩 끼워 넣어(앞의 것이 끝나고 0.1초 뒤에 다음 것) 등록을
- * 1초에 몇 건 받는지, 취소 하나가 끝나기까지 얼마나 기다리는지 본다. 줄이 막 열렸을 때는 따로 잰다.
+ * 1초에 몇 건 받는지, 취소 하나가 끝나기까지 얼마나 기다리는지 본다.
  *
  * <p>실제 서버와 달리 DB의 제한 시간은 걸지 않는다. 걸면 막힌 취소가 4초에 끊겨서 얼마나 더 기다렸을지 보이지 않는다.
  */
@@ -74,13 +78,15 @@ class LockCostLab {
 
     /** 이 스레드가 방금 보낸 요청에서 DB가 되돌린 트랜잭션의 수. 보내기 전에 0으로 둔다. */
     private static final ThreadLocal<Integer> ROLLED_BACK = ThreadLocal.withInitial(() -> 0);
-    /** 이 스레드가 SERIALIZABLE로 등록하는 중인지({@link Serializable}). */
-    private static final ThreadLocal<Boolean> JOINING = ThreadLocal.withInitial(() -> false);
 
     /** 줄이 이만큼 길어질 때마다 끊어 잰다. */
     private static final int[] LENGTHS = {0, 100, 1_000, 3_000, 6_000};
     private static final int NEW_SHOWS = 10;
     private static final int NEW_SHOWS_WITH_A_CANCEL = 40;
+
+    /** 한꺼번에 등록하는 사람. */
+    private static final int[] RUSHES = {1_000, 3_000, 10_000};
+    private static final int SHOWS_PER_RUSH = 5;
 
     /**
      * @param cancelSlowest 등록이 멈춘 뒤에야 끝난 취소도 넣는다. 등록이 더 이어졌으면 더 기다렸을 것이다
@@ -117,7 +123,7 @@ class LockCostLab {
         costs.add(measure("잠금 없이 SERIALIZABLE", LockCostLab::serializable));
         Cost ours = measure("이 구현 (공유·배타 권고 잠금)", LockCostLab::ours);
         costs.add(ours);
-        costs.add(measure("세마포어를 뺀 SERIALIZABLE", db -> new WithoutGate(db, noLock(db), untilItCommits(db))));
+        costs.add(measure("세마포어를 뺀 SERIALIZABLE", db -> new WithoutGate(db, noLock(db), serializableTransactions(db))));
         costs.add(measure("세마포어를 뺀 이 구현", db -> new WithoutGate(db, new ShowLock(db.jdbc), db.serviceTransactions)));
         report(costs);
 
@@ -259,6 +265,117 @@ class LockCostLab {
             }
         }
         return line;
+    }
+
+    /**
+     * @param everyoneJoined 새 공연마다, 모두 줄에 서기까지(ns). 짧은 것부터
+     * @param toldBusy 503을 받은 적이 있는 사람
+     * @param cancels 그동안 보낸 취소가 끝나기까지(ns). 짧은 것부터
+     * @param refused 503을 받은 취소
+     */
+    private record Rush(String joinsWait, int people, List<Long> everyoneJoined, int toldBusy, List<Long> cancels, int refused) {
+    }
+
+    /**
+     * 등록이 한꺼번에 몰릴 때. 모두 같은 때에 등록하고, 503을 받으면 바로 다시 보낸다. 그동안 취소를 0.1초마다 하나씩 보낸다. 수락과 거절도 취소와
+     * 같은 곳에서 기다린다. 등록을 문 바깥에 따로 세우지 않았을 때와 견준다.
+     */
+    @Test
+    void howLongACancelWaitsWhileEveryoneRegistersAtOnce() throws Exception {
+        List<Rush> ours = rushes("따로 (이 구현)", LockCostLab::ours);
+        List<Rush> rushes = new ArrayList<>(ours);
+        rushes.addAll(rushes("취소와 함께", OneLine::new));
+
+        StringBuilder csv = new StringBuilder("등록이 기다리는 곳,한꺼번에 등록한 사람,모두 줄에 서기까지: 중앙값(ms),503을 받은 적이 있는 사람(평균),"
+                + "그동안 보낸 취소,끝나기까지: 중앙값(ms),가장 오래(ms),503을 받은 취소\n");
+        for (Rush rush : rushes) {
+            csv.append("%s,%d,%d,%d,%d,%.1f,%.1f,%d%n".formatted(rush.joinsWait(), rush.people(),
+                    rush.everyoneJoined().get(SHOWS_PER_RUSH / 2) / 1_000_000, rush.toldBusy() / SHOWS_PER_RUSH,
+                    rush.cancels().size() + rush.refused(), rush.cancels().get(rush.cancels().size() / 2) / 1e6,
+                    rush.cancels().getLast() / 1e6, rush.refused()));
+        }
+        System.out.println(csv);
+        Files.writeString(Path.of("docs/results/rush.csv"), csv);
+        assertThat(ours).allSatisfy(rush -> assertThat(rush.refused()).isZero());
+    }
+
+    private List<Rush> rushes(String joinsWait, Function<LabDatabase, RelayService> server) throws Exception {
+        try (LabDatabase db = new LabDatabase("rush_" + measured++, 2 * CONNECTIONS_PER_SERVER)) {
+            List<RelayService> servers = List.of(server.apply(db), server.apply(db));
+            // 갓 연 연결은 느리다. 재지 않을 공연으로 먼저 데운다.
+            fill(db, servers, 10_000, ticket -> { });
+            anotherShow(db);
+            List<Rush> rushes = new ArrayList<>();
+            for (int people : RUSHES) {
+                List<Long> everyoneJoined = new ArrayList<>();
+                List<Long> cancels = Collections.synchronizedList(new ArrayList<>());
+                AtomicInteger toldBusy = new AtomicInteger();
+                AtomicInteger refused = new AtomicInteger();
+                for (int i = 0; i < SHOWS_PER_RUSH; i++) {
+                    everyoneJoined.add(rush(db, servers, people, cancels, toldBusy, refused));
+                }
+                everyoneJoined.sort(null);
+                cancels.sort(null);
+                rushes.add(new Rush(joinsWait, people, everyoneJoined, toldBusy.get(), cancels, refused.get()));
+            }
+            return rushes;
+        }
+    }
+
+    /** 새 공연을 열고 {@code people}명이 같은 때에 등록한다. 모두 줄에 서기까지 걸린 시간을 돌려준다. */
+    private static long rush(LabDatabase db, List<RelayService> servers, int people, List<Long> cancels, AtomicInteger toldBusy,
+            AtomicInteger refused) throws Exception {
+        long showId = new ShowStore(db.jdbc).createSoldOut("몰린 공연", Instant.now().plus(Duration.ofDays(1)), 1, 1_000);
+        List<Assignment> tickets = JdbcSnapshots.read(db.jdbc, showId).assignments();
+        CountDownLatch ready = new CountDownLatch(people);
+        CountDownLatch open = new CountDownLatch(1);
+        CountDownLatch joining = new CountDownLatch(people);
+        List<Future<?>> requests = new ArrayList<>();
+        long everyoneJoined;
+        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < people; i++) {
+                RelayService server = servers.get(i % 2);
+                requests.add(threads.submit(() -> {
+                    String userId = UUID.randomUUID().toString();
+                    ready.countDown();
+                    open.await();
+                    boolean busy = false;
+                    for (boolean joined = false; !joined; ) {
+                        try {
+                            server.join(showId, userId, "1");
+                            joined = true;
+                        } catch (PessimisticLockingFailureException e) {
+                            busy = true;
+                        }
+                    }
+                    joining.countDown();
+                    return busy ? toldBusy.incrementAndGet() : 0;
+                }));
+            }
+            ready.await();
+            long opened = System.nanoTime();
+            open.countDown();
+            // 앞의 취소가 끝나지 않았어도 보낸다. 오래 걸리는 쪽만 덜 보내면 견줄 수 없다.
+            for (int i = 0; !joining.await(BETWEEN_CANCELS.toMillis(), TimeUnit.MILLISECONDS); i++) {
+                RelayService server = servers.get(i % 2);
+                Assignment ticket = tickets.get(i);
+                requests.add(threads.submit(() -> {
+                    long sent = System.nanoTime();
+                    try {
+                        server.cancel(ticket.id(), ticket.userId());
+                        return cancels.add(System.nanoTime() - sent);
+                    } catch (PessimisticLockingFailureException e) {
+                        return refused.incrementAndGet();
+                    }
+                }));
+            }
+            everyoneJoined = System.nanoTime() - opened;
+            for (Future<?> request : requests) {
+                request.get();
+            }
+        }
+        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW)).isEmpty();
+        return everyoneJoined;
     }
 
     private record Backlog(int offers, int handedOver, int extended, int turns, long longestTurn, long total, Long neighbour) {
@@ -448,31 +565,23 @@ class LockCostLab {
     }
 
     /**
-     * 공연 잠금 없이 SERIALIZABLE에 맡긴 서버. 서버 안의 문도, 잠금 말고 오가는 SQL도 이 구현과 같다. DB가 되돌리면 될 때까지 다시 한다.
-     *
-     * <p>되돌려진 등록은 문 앞에 다시 서고, 되돌려진 취소는 자리를 쥔 채 다시 한다. 재 보니 이렇게 할 때 취소가 가장 빨리 끝났다. 등록도 쥔 채
-     * 하면 그 뒤에 선 취소가 그만큼 더 기다리고, 취소도 다시 서면 그사이에 온 등록 뒤로 밀린다.
+     * 공연 잠금 없이 SERIALIZABLE에 맡긴 서버. 서버 안의 문도, 잠금 말고 오가는 SQL도 이 구현과 같다. DB가 되돌린 요청은 처음 왔을 때처럼 다시
+     * 기다린다. 등록은 바깥에서, 취소는 문 앞에서다. 재 보니 문 안에서 다시 하는 것보다 나았다. 등록이 안에서 되풀이하면 문 앞의 취소가 그만큼 더 기다린다.
      */
     private static final class Serializable extends RelayService {
 
         Serializable(LabDatabase db, JdbcRelayStore store) {
-            super(store, new ShowStore(db.jdbc), noLock(db), PROPERTIES, untilItCommits(db));
+            super(store, new ShowStore(db.jdbc), noLock(db), PROPERTIES, serializableTransactions(db));
         }
 
         @Override
         public Waiting join(long showId, String userId, String requestId) {
-            JOINING.set(true);
-            try {
-                while (true) {
-                    try {
-                        return super.join(showId, userId, requestId);
-                    } catch (RolledBack e) {
-                        // 문 앞에 다시 선다.
-                    }
-                }
-            } finally {
-                JOINING.set(false);
-            }
+            return untilItCommits(() -> super.join(showId, userId, requestId));
+        }
+
+        @Override
+        public Assignment cancel(long assignmentId, String userId) {
+            return untilItCommits(() -> super.cancel(assignmentId, userId));
         }
     }
 
@@ -513,12 +622,22 @@ class LockCostLab {
         };
     }
 
-    private static PlatformTransactionManager untilItCommits(LabDatabase db) {
-        db.serializable();
-        return new UntilItCommits(db.serviceTransactions);
+    private static <T> T untilItCommits(Supplier<T> work) {
+        while (true) {
+            try {
+                return work.get();
+            } catch (RolledBack e) {
+                ROLLED_BACK.set(ROLLED_BACK.get() + 1);
+            }
+        }
     }
 
-    /** DB가 등록을 되돌렸다. */
+    private static PlatformTransactionManager serializableTransactions(LabDatabase db) {
+        db.serializable();
+        return new SerializableTransactions(db.serviceTransactions);
+    }
+
+    /** DB가 트랜잭션을 되돌렸다. 문 앞에서 너무 오래 기다렸을 때의 예외와 가려야 해서 따로 둔다. */
     private static final class RolledBack extends RuntimeException {
 
         RolledBack() {
@@ -527,35 +646,30 @@ class LockCostLab {
         }
     }
 
-    /** 서비스가 청한 READ COMMITTED 대신 SERIALIZABLE로 트랜잭션을 열고, DB가 되돌리면 될 때까지 다시 한다. 등록하는 중이면 다시 하지 않고 알린다. */
-    private static final class UntilItCommits extends JdbcTransactionManager
+    /** 서비스가 청한 READ COMMITTED 대신 SERIALIZABLE로 트랜잭션을 연다. */
+    private static final class SerializableTransactions extends JdbcTransactionManager
             implements CallbackPreferringPlatformTransactionManager {
 
-        private final TransactionTemplate once;
+        private final TransactionTemplate serializable;
 
-        UntilItCommits(JdbcTransactionManager transactions) {
+        SerializableTransactions(JdbcTransactionManager transactions) {
             super(transactions.getDataSource());
-            this.once = new TransactionTemplate(transactions);
-            this.once.setIsolationLevel(TransactionDefinition.ISOLATION_SERIALIZABLE);
+            this.serializable = new TransactionTemplate(transactions);
+            this.serializable.setIsolationLevel(TransactionDefinition.ISOLATION_SERIALIZABLE);
         }
 
         @Override
         public <T> T execute(TransactionDefinition asked, TransactionCallback<T> work) {
-            while (true) {
-                try {
-                    return once.execute(work);
-                } catch (PessimisticLockingFailureException e) {
-                    ROLLED_BACK.set(ROLLED_BACK.get() + 1);
-                    if (JOINING.get()) {
-                        throw new RolledBack();
-                    }
-                }
+            try {
+                return serializable.execute(work);
+            } catch (PessimisticLockingFailureException e) {
+                throw new RolledBack();
             }
         }
     }
 
-    /** 서버 안의 문을 뺀 서비스. 등록과 취소만 바꿨으니 다른 일에는 쓰지 않는다. */
-    private static final class WithoutGate extends RelayService {
+    /** 서버 안의 문을 뺀 서비스. SERIALIZABLE로 열었으면 DB가 되돌린 것을 다시 한다. 등록과 취소만 바꿨으니 다른 일에는 쓰지 않는다. */
+    private static class WithoutGate extends RelayService {
 
         private final JdbcRelayStore store;
         private final ShowStore shows;
@@ -586,11 +700,46 @@ class LockCostLab {
         }
 
         private <T> T locked(long showId, LongConsumer lockMode, BiFunction<Show, Instant, T> work) {
-            return transaction.execute(status -> {
+            return untilItCommits(() -> transaction.execute(status -> {
                 lockMode.accept(showId);
                 ShowAt at = shows.findWithDbTime(showId).orElseThrow();
                 return work.apply(at.show(), at.now());
-            });
+            }));
+        }
+    }
+
+    /** 등록을 바깥에 따로 세우지 않고 취소와 같은 문 앞에 세우는 서비스. {@code ShowGate}가 처음에는 이랬다. */
+    private static final class OneLine extends WithoutGate {
+
+        private final Semaphore gate = new Semaphore(5, true);
+
+        OneLine(LabDatabase db) {
+            super(db, new ShowLock(db.jdbc), db.serviceTransactions);
+        }
+
+        @Override
+        public Waiting join(long showId, String userId, String requestId) {
+            return enter(1, () -> super.join(showId, userId, requestId));
+        }
+
+        @Override
+        public Assignment cancel(long assignmentId, String userId) {
+            return enter(5, () -> super.cancel(assignmentId, userId));
+        }
+
+        private <T> T enter(int width, Supplier<T> work) {
+            try {
+                if (!gate.tryAcquire(width, 2, TimeUnit.SECONDS)) {
+                    throw new CannotAcquireLockException("Gave up waiting at the gate");
+                }
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            try {
+                return work.get();
+            } finally {
+                gate.release(width);
+            }
         }
     }
 

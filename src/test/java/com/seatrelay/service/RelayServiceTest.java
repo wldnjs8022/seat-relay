@@ -182,19 +182,24 @@ class RelayServiceTest {
         assertThat(snapshot().waitings()).containsExactly(kim);
     }
 
+    /** 막힌 공연은 저마다 연결을 다섯까지 쥔다. 셋이 막혀도 연결 풀(20개)에 자리가 남고, 넷이면 바닥난다(docs/design.md 11절). */
     @Test
-    void aStuckShowDoesNotSlowDownTheOthers() {
+    void stuckShowsDoNotSlowDownTheOthers() {
+        List<Long> stuckShows = Stream.generate(() ->
+                shows.createSoldOut("막힌 공연", Instant.now().plus(Duration.ofHours(1)), 1, 3)).limit(3).toList();
         long otherShow = shows.createSoldOut("다른 공연", Instant.now().plus(Duration.ofHours(1)), 1, 3);
         try (ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<Waiting>> stuck = new ArrayList<>();
             inOneTransaction(() -> {
-                lock.exclusive(showId);
-                // 연결 풀(20개)보다 많은 사람이 막힌 공연에 몰린다.
-                for (int i = 0; i < 60; i++) {
-                    String userId = "person-" + i;
-                    stuck.add(requests.submit(() -> join(showId, userId)));
+                for (long stuckShow : stuckShows) {
+                    lock.exclusive(stuckShow);
+                    // 문이 없으면 한 공연만으로도 연결 풀이 바닥난다.
+                    for (int i = 0; i < 60; i++) {
+                        String userId = "person-" + i;
+                        stuck.add(requests.submit(() -> join(stuckShow, userId)));
+                    }
+                    awaitSomeoneWaitingForTheLock(stuckShow);
                 }
-                awaitSomeoneWaitingForTheLock();
 
                 CompletableFuture.supplyAsync(() -> join(otherShow, "kim"), requests)
                         .orTimeout(1, TimeUnit.SECONDS).join();
