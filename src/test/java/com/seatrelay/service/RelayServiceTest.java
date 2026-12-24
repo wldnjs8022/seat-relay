@@ -8,10 +8,10 @@ import static org.awaitility.Awaitility.await;
 import com.seatrelay.IntegrationTest;
 import com.seatrelay.relay.Assignment;
 import com.seatrelay.relay.AssignmentStatus;
-import com.seatrelay.relay.Match;
 import com.seatrelay.relay.RelayException;
 import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.relay.RelaySnapshot;
+import com.seatrelay.relay.SeatBlock;
 import com.seatrelay.relay.Waiting;
 import com.seatrelay.relay.WaitingStatus;
 import com.seatrelay.store.BoardReader;
@@ -104,7 +104,7 @@ class RelayServiceTest {
         Assignment ticket = relay.accept(store.findOpenOffer(park.id()).orElseThrow().id(), "park");
 
         assertThat(ticket.status()).isEqualTo(AssignmentStatus.CONFIRMED);
-        assertThat(ticket.seatId()).isEqualTo(toKim.seatId());
+        assertThat(ticket.seats()).isEqualTo(toKim.seats());
         assertThat(store.findWaiting(kim.id()).orElseThrow().status()).isEqualTo(WaitingStatus.LAPSED);
         assertThat(store.findWaiting(lee.id()).orElseThrow().status()).isEqualTo(WaitingStatus.WAITING);
         assertPromisesKept();
@@ -115,7 +115,7 @@ class RelayServiceTest {
         // kim은 번호를 받았지만 아직 커밋하지 않았다. 이때 배정이 끼어들면 아무도 없는 줄 알거나 뒷사람에게 준다.
         CompletableFuture<Assignment> cancelling = inOneTransaction(() -> {
             lock.shared(showId);
-            store.joinLine(showId, "kim", "kim-1", Instant.now());
+            store.joinLine(showId, "kim", 1, "kim-1", Instant.now());
             CompletableFuture<Assignment> started = CompletableFuture.supplyAsync(() -> cancelFirstBuyer(0));
             awaitSomeoneWaitingForTheLock();
             return started;
@@ -154,7 +154,7 @@ class RelayServiceTest {
     void joinsDoNotWaitForEachOther() {
         inOneTransaction(() -> {
             lock.shared(showId);
-            Waiting kim = store.joinLine(showId, "kim", "kim-1", Instant.now());
+            Waiting kim = store.joinLine(showId, "kim", 1, "kim-1", Instant.now());
 
             Waiting lee = CompletableFuture.supplyAsync(() -> join(showId, "lee"))
                     .orTimeout(PATIENCE.toSeconds(), TimeUnit.SECONDS).join();
@@ -164,11 +164,29 @@ class RelayServiceTest {
         assertThat(snapshot().waitings()).hasSize(2);
     }
 
+    /**
+     * 둘이 앉을 묶음이 없으면 둘이 온 사람의 등록은 줄에 서는 것으로 끝난다. 빈 좌석이 하나라도 있다고 배타 잠금으로 보내면, 외톨이 좌석이 비어
+     * 있는 내내 모든 일행의 등록이 한 줄로 선다.
+     */
+    @Test
+    void aPartyThatCannotUseTheEmptySeatDoesNotWaitForTheOtherJoinsEither() {
+        cancelFirstBuyer(0);
+        inOneTransaction(() -> {
+            lock.shared(showId);
+
+            Waiting kim = CompletableFuture.supplyAsync(() -> relay.join(showId, "kim", 2, "kim-1"))
+                    .orTimeout(PATIENCE.toSeconds(), TimeUnit.SECONDS).join();
+
+            assertThat(kim.status()).isEqualTo(WaitingStatus.WAITING);
+        });
+        assertPromisesKept();
+    }
+
     @Test
     void pressingJoinTwiceAtOnceGivesOnePlace() {
         CompletableFuture<Waiting> second = inOneTransaction(() -> {
             lock.shared(showId);
-            store.joinLine(showId, "kim", "kim-1", Instant.now());
+            store.joinLine(showId, "kim", 1, "kim-1", Instant.now());
             // 두 번째 요청은 첫 번째가 커밋할 때까지 유니크 인덱스에서 기다린다.
             CompletableFuture<Waiting> started = CompletableFuture.supplyAsync(() -> join(showId, "kim"));
             await().atMost(PATIENCE).until(() -> jdbc.sql("""
@@ -268,7 +286,7 @@ class RelayServiceTest {
         }
     }
 
-    /** 빈 좌석이 있을 때의 등록은 문과 잠금을 두 번 지난다. 두 번 다 끝까지 기다리면 nginx가 기다리는 6초를 넘긴다. */
+    /** 앉을 묶음이 비어 있을 때의 등록은 문과 잠금을 두 번 지난다. 두 번 다 끝까지 기다리면 nginx가 기다리는 6초를 넘긴다. */
     @Test
     void aJoinThatWaitsTwiceWaitsNoLongerThanOneThatWaitsOnce() {
         // 처음에 3초를 썼으면 남은 1초의 반까지만 더 기다리고, 4초를 썼으면 더 기다리지 않는다. 문이 막혔을 때도 잠금이 막혔을 때도 그렇다.
@@ -302,7 +320,8 @@ class RelayServiceTest {
         Instant sent = Instant.now();
         Thread.startVirtualThread(() -> {
             try {
-                assertThatThrownBy(() -> server.join(show, "kim", "kim-1")).isInstanceOf(PessimisticLockingFailureException.class);
+                assertThatThrownBy(() -> server.join(show, "kim", 1, "kim-1"))
+                        .isInstanceOf(PessimisticLockingFailureException.class);
                 refused.complete(Duration.between(sent, Instant.now()));
             } catch (AssertionError e) {
                 refused.completeExceptionally(e);
@@ -403,8 +422,8 @@ class RelayServiceTest {
         }, properties, transactionManager);
         inOneTransaction(() -> {
             lock.shared(showId);
-            store.joinLine(showId, "kim", "kim-1", Instant.now());
-            assertThatThrownBy(() -> CompletableFuture.supplyAsync(() -> impatient.join(showId, "kim", "kim-2")).get())
+            store.joinLine(showId, "kim", 1, "kim-1", Instant.now());
+            assertThatThrownBy(() -> CompletableFuture.supplyAsync(() -> impatient.join(showId, "kim", 1, "kim-2")).get())
                     .cause().isInstanceOf(PessimisticLockingFailureException.class);
         });
     }
@@ -416,7 +435,8 @@ class RelayServiceTest {
         Waiting waiting = join(showId, "kim");
         cancelFirstBuyer(0);
         Assignment offer = store.findOpenOffer(waiting.id()).orElseThrow();
-        long otherSeat = snapshot().seats().getLast().id();
+        Waiting pair = relay.join(showId, "lee", 2, "lee-1");
+        SeatBlock otherSeat = new SeatBlock(snapshot().seats().getLast().position(), 1);
         Instant later = Instant.now().plusSeconds(60);
 
         assertRefused(now -> store.release(ticket, AssignmentStatus.CANCELLED, now));
@@ -427,10 +447,12 @@ class RelayServiceTest {
         assertRefused(now -> store.release(offer, AssignmentStatus.EXPIRED, now));
         assertRefused(now -> store.extend(offer, later));
         assertRefused(now -> store.returnToLine(waiting.id()));
-        assertRefused(now -> store.offer(new Match(otherSeat, waiting), now, later));
+        assertRefused(now -> store.offer(waiting, otherSeat, now, later));
+        // kim이 거절한 좌석은 비었지만 그 옆자리에는 주인이 있다.
+        assertRefused(now -> store.offer(pair, new SeatBlock(offer.seats().first(), 2), now, later));
 
         relay.leave(waiting.id(), "kim");
-        assertRefused(now -> store.offer(new Match(offer.seatId(), waiting), now, later));
+        assertRefused(now -> store.offer(waiting, offer.seats(), now, later));
         assertPromisesKept();
     }
 
@@ -472,13 +494,15 @@ class RelayServiceTest {
         jdbc.sql("UPDATE assignments SET status = 'CANCELLED', ended_at = now() WHERE show_id = :id")
                 .param("id", showId).update();
         jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, status, offers, joined_at)
-                        SELECT show_id, 'late-' || id, 'OFFERED', 1, now() - interval '1 minute' FROM seats WHERE show_id = :id
+                        INSERT INTO waitings (show_id, user_id, party_size, status, offers, joined_at)
+                        SELECT show_id, 'late-' || label, 1, 'OFFERED', 1, now() - interval '1 minute'
+                        FROM seats WHERE show_id = :id
                         """).param("id", showId).update();
         jdbc.sql("""
-                        INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
-                        SELECT s.show_id, s.id, w.id, w.user_id, 'OFFERED', w.joined_at, now() - :ago::interval
-                        FROM seats s JOIN waitings w ON w.show_id = s.show_id AND w.user_id = 'late-' || s.id
+                        INSERT INTO assignments (show_id, first_position, seat_count, waiting_id, user_id, status, offered_at,
+                                                 expires_at)
+                        SELECT s.show_id, s.position, 1, w.id, w.user_id, 'OFFERED', w.joined_at, now() - :ago::interval
+                        FROM seats s JOIN waitings w ON w.show_id = s.show_id AND w.user_id = 'late-' || s.label
                         WHERE s.show_id = :id
                         """).param("id", showId).param("ago", ago).update();
     }
@@ -506,7 +530,7 @@ class RelayServiceTest {
     }
 
     private Waiting join(long showId, String userId) {
-        return relay.join(showId, userId, UUID.randomUUID().toString());
+        return relay.join(showId, userId, 1, UUID.randomUUID().toString());
     }
 
     private Assignment cancelFirstBuyer(int seat) {

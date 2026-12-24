@@ -46,7 +46,7 @@ import org.springframework.transaction.support.DefaultTransactionStatus;
  * 요청 하나가 DB에 보내는 것(SQL과 COMMIT) 사이의 모든 틈에서 서버를 죽여 보고, 멈춰도 본다. 죽였을 때는 틈마다 셋을 확인한다.
  *
  * <ol>
- *   <li>죽은 직후, 아무도 손대지 않은 DB에서 약속 P1~P5가 맞다. 복구할 것이 없다.</li>
+ *   <li>죽은 직후, 아무도 손대지 않은 DB에서 약속 P1~P5와 P7이 맞다. 복구할 것이 없다.</li>
  *   <li>DB는 그 요청을 아예 안 한 모습이거나 다 한 모습이다. 하다 만 모습은 없다.</li>
  *   <li>답을 못 받은 사람이 같은 요청을 다시 보내면, 한 번도 죽지 않았을 때와 같은 모습이 된다.</li>
  * </ol>
@@ -61,7 +61,7 @@ class CrashAtEverySqlTest {
     private static final String IDLE_TIMEOUT = "200ms";
     private static final Duration FREEZE = Duration.ofMillis(500);
 
-    /** 요청마다 그 앞까지의 준비와 요청 자체. 좌석이 둘인 매진 공연에서 시작한다. */
+    /** 요청마다 그 앞까지의 준비와 요청 자체. 좌석이 둘이고 따로 팔린 매진 공연에서 시작한다. */
     enum Request {
         JOIN_A_FULL_SHOW(LONG) {
             @Override
@@ -148,6 +148,33 @@ class CrashAtEverySqlTest {
             @Override
             void send(World world) {
                 world.relay.expireOverdue(world.showId, 10);
+            }
+        },
+        /** 옆자리가 이미 비어 있다. 이 취소로 둘이 앉을 묶음이 갖춰진다. */
+        CANCEL_THE_SECOND_SEAT_OF_A_PAIR(LONG) {
+            @Override
+            void prepare(World world) {
+                world.joinAsPair("kim");
+                world.cancelFirstBuyer(0);
+            }
+
+            @Override
+            void send(World world) {
+                world.cancelFirstBuyer(1);
+            }
+        },
+        /** 둘이 거절한 묶음이 혼자 온 두 사람에게 나뉘어 간다. */
+        DECLINE_AS_A_PAIR(LONG) {
+            @Override
+            void prepare(World world) {
+                CANCEL_THE_SECOND_SEAT_OF_A_PAIR.prepare(world);
+                CANCEL_THE_SECOND_SEAT_OF_A_PAIR.send(world);
+                world.join("lee", "park");
+            }
+
+            @Override
+            void send(World world) {
+                world.relay.decline(world.assignment(2).id(), "kim");
             }
         };
 
@@ -343,8 +370,12 @@ class CrashAtEverySqlTest {
 
         private void join(String... userIds) {
             for (String userId : userIds) {
-                relay.join(showId, userId, "1");
+                relay.join(showId, userId, 1, "1");
             }
+        }
+
+        private void joinAsPair(String userId) {
+            relay.join(showId, userId, 2, "1");
         }
 
         private void cancelFirstBuyer(int seat) {
@@ -371,12 +402,11 @@ class CrashAtEverySqlTest {
         /** 번호와 시각을 뺀 DB의 모습. 견줄 수 있게 줄과 배정을 순서대로 적는다. */
         private List<String> shape() {
             RelaySnapshot now = snapshot();
-            List<Long> seats = now.seats().stream().map(RelaySnapshot.Seat::id).toList();
             return Stream.of(
                     now.seats().stream().map(seat -> "seat " + (seat.emptySince() == null ? "held" : "empty")),
                     now.waitings().stream().map(waiting -> waiting.userId() + " " + waiting.status()),
-                    now.assignments().stream().map(assignment -> "seat " + seats.indexOf(assignment.seatId()) + " "
-                            + assignment.userId() + " " + assignment.status()))
+                    now.assignments().stream().map(assignment ->
+                            assignment.seats() + " " + assignment.userId() + " " + assignment.status()))
                     .flatMap(lines -> lines).toList();
         }
     }

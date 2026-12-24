@@ -18,12 +18,15 @@ import java.util.stream.Collectors;
 /** 따로 도는 JVM에 띄운 서버 한 대. 운영체제 신호로 죽이고 멈춘다. */
 final class ServerProcess implements AutoCloseable {
 
+    /** 포트 번호. DB에는 이 이름으로 연결한다. */
+    final String name;
     final String url;
     private final List<String> command = new ArrayList<>();
     private final Path log;
     private Process process;
 
     ServerProcess(Class<?> main, int port, Path log, List<String> settings) {
+        this.name = "" + port;
         this.url = "http://127.0.0.1:" + port;
         this.log = log;
         command.addAll(List.of(ProcessHandle.current().info().command().orElseThrow(), "-Xmx256m", "-XX:TieredStopAtLevel=1",

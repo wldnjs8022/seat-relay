@@ -1,9 +1,11 @@
 package com.seatrelay.store;
 
+import com.seatrelay.relay.SeatBlock;
 import com.seatrelay.relay.Show;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -33,7 +35,8 @@ public class ShowStore {
     }
 
     static Show show(ResultSet rs, int row) throws SQLException {
-        return new Show(rs.getLong("id"), rs.getString("title"), JdbcRelayStore.instant(rs, "offers_close_at"));
+        return new Show(rs.getLong("id"), rs.getString("title"), JdbcRelayStore.instant(rs, "offers_close_at"),
+                rs.getInt("max_party"));
     }
 
     /**
@@ -53,17 +56,33 @@ public class ShowStore {
                 .list();
     }
 
-    /** 매진된 공연을 만든다. 좌석마다 처음 예매한 사람(buyer-A1, buyer-A2, ...)의 확정된 배정이 하나씩 있다. */
+    /** 모두 한 장씩 사서 매진된 공연을 만든다. */
     @Transactional
     public long createSoldOut(String title, Instant offersCloseAt, int rows, int seatsPerRow) {
-        long showId = jdbc.sql("INSERT INTO shows (title, offers_close_at) VALUES (:title, :closeAt) RETURNING id")
+        return createSoldOut(title, offersCloseAt, rows, seatsPerRow, List.of(1));
+    }
+
+    /**
+     * 매진된 공연을 만든다. 예매마다 확정된 배정이 하나씩 있고, 산 사람의 이름은 첫 좌석에서 딴다(buyer-A1, buyer-A3, ...).
+     *
+     * @param bookings 예매 하나가 산 좌석의 수. 줄마다 왼쪽부터 이 차례로 되풀이하고, 줄의 끝에서는 남은 만큼만 산다.
+     */
+    @Transactional
+    public long createSoldOut(String title, Instant offersCloseAt, int rows, int seatsPerRow, List<Integer> bookings) {
+        long showId = jdbc.sql("""
+                        INSERT INTO shows (title, offers_close_at, max_party)
+                        VALUES (:title, :closeAt, least(:seatsPerRow, 4))
+                        RETURNING id
+                        """)
                 .param("title", title)
                 .param("closeAt", JdbcRelayStore.utc(offersCloseAt))
+                .param("seatsPerRow", seatsPerRow)
                 .query(Long.class)
                 .single();
+        // 줄이 바뀌면 위치가 천 단위로 뛴다. 그래서 어느 묶음도 다음 줄로 넘어가지 않는다.
         jdbc.sql("""
-                        INSERT INTO seats (show_id, label)
-                        SELECT :showId, chr(64 + r) || n
+                        INSERT INTO seats (show_id, label, position)
+                        SELECT :showId, chr(64 + r) || n, r * 1000 + n
                         FROM generate_series(1, :rows) r, generate_series(1, :seatsPerRow) n
                         ORDER BY r, n
                         """)
@@ -71,13 +90,30 @@ public class ShowStore {
                 .param("rows", rows)
                 .param("seatsPerRow", seatsPerRow)
                 .update();
+        List<SeatBlock> row = split(seatsPerRow, bookings);
         jdbc.sql("""
-                        INSERT INTO assignments (show_id, seat_id, user_id, status, confirmed_at)
-                        SELECT show_id, id, 'buyer-' || label, 'CONFIRMED', clock_timestamp()
-                        FROM seats WHERE show_id = :showId ORDER BY id
+                        INSERT INTO assignments (show_id, first_position, seat_count, user_id, status, confirmed_at)
+                        SELECT s.show_id, s.position, b.count, 'buyer-' || s.label, 'CONFIRMED', clock_timestamp()
+                        FROM generate_series(1, :rows) r
+                        CROSS JOIN unnest(:firsts::int[], :counts::int[]) AS b (first, count)
+                        JOIN seats s ON s.show_id = :showId AND s.position = r * 1000 + b.first
+                        ORDER BY s.position
                         """)
                 .param("showId", showId)
+                .param("rows", rows)
+                .param("firsts", row.stream().mapToInt(SeatBlock::first).toArray())
+                .param("counts", row.stream().mapToInt(SeatBlock::count).toArray())
                 .update();
         return showId;
+    }
+
+    /** 한 줄을 예매로 나눈다. */
+    private static List<SeatBlock> split(int seatsPerRow, List<Integer> bookings) {
+        List<SeatBlock> blocks = new ArrayList<>();
+        for (int seat = 1; seat <= seatsPerRow; seat = blocks.getLast().last() + 1) {
+            int wanted = bookings.get(blocks.size() % bookings.size());
+            blocks.add(new SeatBlock(seat, Math.min(wanted, seatsPerRow - seat + 1)));
+        }
+        return blocks;
     }
 }
