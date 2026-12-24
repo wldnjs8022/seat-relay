@@ -1,6 +1,5 @@
 package com.seatrelay;
 
-import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -14,9 +13,9 @@ public final class FreshDatabase {
     private FreshDatabase() {
     }
 
-    public static DataSource create(String serverUrl, String user, String password, String name) {
+    public static DriverManagerDataSource create(String serverUrl, String user, String password, String name) {
         JdbcClient.create(new DriverManagerDataSource(serverUrl, user, password)).sql("CREATE DATABASE " + name).update();
-        DataSource created =
+        DriverManagerDataSource created =
                 new DriverManagerDataSource(serverUrl.replaceFirst("/[^/?]+(\\?.*)?$", "/" + name + "$1"), user, password);
         Flyway.configure().dataSource(created).load().migrate();
         return created;

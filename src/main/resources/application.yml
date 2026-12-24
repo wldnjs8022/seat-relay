@@ -36,6 +36,11 @@ spring:
         # DB가 답하지 않을 때 영영 기다리지 않는다(초).
         connectTimeout: 3
         socketTimeout: 10
+  flyway:
+    # 테이블을 바꾸는 일에는 위의 제한 시간을 걸지 않는다. 걸리면 1.5초가 넘는 변경은 되돌려지고 서버가 뜨지 못한다. 사용자를 여기에 따로 적어 두면
+    # 연결 풀을 쓰지 않고 새로 연결한다.
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
 
 management:
   endpoints:
