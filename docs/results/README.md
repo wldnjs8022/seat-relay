@@ -1,6 +1,6 @@
 # 실험 결과
 
-실험은 모두 `src/test/java/com/seatrelay/lab`에 있는 JUnit 테스트다. 다 돌리는 데 20분 남짓 걸려서(실험 1이 15분쯤이다) 빌드에는 넣지 않고 따로 돌린다. JDK 21과 Docker만 있으면 된다. 돌리면 이 폴더의 CSV를 새 결과로 덮어쓴다.
+실험은 모두 `src/test/java/com/seatrelay/lab`에 있는 JUnit 테스트다. 다 돌리는 데 20분 남짓 걸려서(실험 1이 15분쯤이다) 빌드에는 넣지 않고 따로 돌린다. JDK 21과 Docker만 있으면 된다. 돌리면 이 폴더의 CSV를 새 결과로 덮어쓴다. 맥에서는 Docker가 이따금 DB의 시계를 뒤로 맞춘다. 그 순간이 실험과 겹치면 검사기(`RelayPromises`)가 지킨 약속도 어긴 것으로 셀 수 있다.
 
 ```bash
 ./gradlew raceLab costLab windowLab crashLab

@@ -12,7 +12,7 @@ import org.springframework.boot.SpringApplication;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** 멈춘 서버를 끊으려고 요청에 건 제한 시간이, 서버가 뜰 때 테이블을 바꾸는 일까지 끊지 않는지 본다. */
+/** 멈춘 서버를 끊으려고 연결 풀에 건 제한 시간이, 서버가 뜰 때 테이블을 바꾸는 일까지 끊지 않는지 본다. */
 @IntegrationTest
 class SlowMigrationTest {
 
@@ -20,7 +20,7 @@ class SlowMigrationTest {
     PostgreSQLContainer postgres;
 
     @Test
-    void theServerStartsEvenIfAMigrationTakesLongerThanARequestMay() {
+    void theTimeLimitsOfThePoolDoNotCutASlowMigration() {
         String url = FreshDatabase.create(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword(), "slow_migration")
                 .getUrl();
 
