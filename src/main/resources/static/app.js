@@ -6,6 +6,8 @@ const POLL_MS = 1000;
 const SILENT_AFTER = 14;
 const OFFERS_SHOWN = 5;
 const LINE_SHOWN = 10;
+const NOTICES_SHOWN = 4;
+const UNTOLD_AFTER_MS = 1500; // 알림은 보통 제안하고 1초 안에 나간다. 이만큼 지나도 알렸다는 표시가 없으면 화면에 적는다.
 const COUNTED = 1000; // 서버는 줄 선 사람을 여기까지만 센다(BoardReader).
 const READS_AT_ONCE = 3;
 const MARGIN_MS = 1000; // 내 차례의 남은 시간은 이만큼 짧게 보여 준다. 누른 것이 서버에 닿고 차례를 기다릴 시간이다.
@@ -29,6 +31,8 @@ const state = {
   servers: new Map(), // 서버 이름 → 그 서버가 마지막으로 답한 것이 몇 번째 요청이었나
   auto: false,
   plans: new Map(), // 봇이 받은 제안 → 언제 무엇이라 답할지
+  told: new Set(), // 통신사가 알림을 받아 둔 제안
+  mode: null, // 가짜 통신사가 지금 어떻게 하고 있나
 };
 
 // ---- API
@@ -60,6 +64,13 @@ const answerOffer = (assignmentId, userId, answer) =>
 const cancelTicket = (assignmentId, userId) => api('POST', `/api/assignments/${assignmentId}/cancel`, { as: userId });
 const joinLine = (userId, partySize, key = crypto.randomUUID(), showId = state.showId) =>
   api('POST', `/api/shows/${showId}/waitings`, { as: userId, key, body: { partySize } });
+
+/** 가짜 통신사에게 묻는다. nginx가 이어 준다. 서버만 따로 띄웠으면 없다. */
+async function carrier(path, options) {
+  const response = await fetch(`/carrier/${path}`, { ...options, signal: AbortSignal.timeout(3000), cache: 'no-store' });
+  if (!response.ok) throw new Error('통신사에 닿지 않습니다.');
+  return response.json();
+}
 
 // ---- 읽기
 
@@ -105,6 +116,23 @@ async function poll() {
     reading--;
   }
   renderServers();
+}
+
+/** 통신사가 끊겨도 현황은 그려야 하므로 따로 읽는다. */
+async function pollCarrier() {
+  const { showId } = state;
+  try {
+    if (showId && !document.hidden) {
+      const [notices, { mode }] = await Promise.all([carrier(`notices?show=${showId}`), carrier('mode')]);
+      if (showId === state.showId) {
+        state.told = new Set(notices.map(({ key }) => Number.parseInt(key, 10))); // 번호가 "제안-마감"이다.
+        renderNotices(notices, mode);
+      }
+    }
+  } catch {
+    renderNotices(null);
+  }
+  setTimeout(pollCarrier, POLL_MS);
 }
 
 async function myPlace(me) {
@@ -196,10 +224,11 @@ function renderSeats(seats) {
 }
 
 function renderOffers(offered) {
-  const soonest = [...offered].sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
-  const items = soonest.slice(0, OFFERS_SHOWN);
-  if (soonest.length > OFFERS_SHOWN) items.push(nothing(`그 밖에 ${soonest.length - OFFERS_SHOWN}건`));
-  if (!soonest.length) {
+  // 마감 순으로 늘어놓으면, 알리지 못해 마감이 미뤄질 때마다 줄이 서로 자리를 바꾼다. 누르려던 버튼 자리에 남의 버튼이 온다.
+  const oldest = [...offered].sort((a, b) => Date.parse(a.offeredAt) - Date.parse(b.offeredAt));
+  const items = oldest.slice(0, OFFERS_SHOWN);
+  if (oldest.length > OFFERS_SHOWN) items.push(nothing(`그 밖에 ${oldest.length - OFFERS_SHOWN}건`));
+  if (!oldest.length) {
     items.push(nothing(isClosed() ? '제안 마감이 지났습니다. 취소표가 나와도 넘기지 않습니다.'
       : '취소표가 나오면 그 좌석에 모두 앉을 수 있는 맨 앞 팀에게 제안이 갑니다.'));
   }
@@ -210,14 +239,16 @@ function renderOffers(offered) {
       // 답한 줄이 사라지면 다음 줄이 그 자리로 올라온다. 두 번 누른 것의 두 번째가 다음 사람 대신 답하면 안 된다.
       onclick: event => event.detail > 1 || act(() => answerOffer(item.assignmentId, item.userId, word)),
     });
-    const row = el('li', {}, el('b', { textContent: nameOf(blockOf(item)) }),
-      el('span', { className: 'who', textContent: item.userId }), el('time', { className: 'num' }),
-      answer('수락', 'accept'), answer('거절', 'decline'));
+    const to = el('span', { className: 'to' }, el('b', { textContent: nameOf(blockOf(item)) }),
+      el('span', { textContent: item.userId }), el('small', { textContent: '알림 확인 전' }));
+    const row = el('li', {}, to, el('time', { className: 'num' }), answer('수락', 'accept'), answer('거절', 'decline'));
     row.dataset.offeredAt = item.offeredAt;
     return row;
   }, (row, item) => {
-    // 서버가 모두 멈췄다 살아나면 같은 제안의 마감이 미뤄진다.
-    if (!isNothing(item)) row.dataset.expiresAt = item.expiresAt;
+    if (isNothing(item)) return;
+    // 알림이 늦거나 서버가 모두 멈췄다 살아나면 같은 제안의 마감이 미뤄진다.
+    row.dataset.expiresAt = item.expiresAt;
+    row.querySelector('small').hidden = item.notifiedAt !== null || now() - Date.parse(item.offeredAt) < UNTOLD_AFTER_MS;
   });
 }
 
@@ -256,6 +287,24 @@ function renderMoves(moves) {
   });
 }
 
+/** 사람들이 받은 알림. 통신사가 받아 둔 그대로다. */
+function renderNotices(notices, mode) {
+  $('carrier').disabled = !notices;
+  // 바뀌었을 때만 옮긴다. 1초마다 옮기면, 방금 고른 것이 통신사에 닿기 전에 되돌아간다.
+  if (notices && mode !== state.mode) $('carrier').value = state.mode = mode;
+  const items = notices?.slice(0, NOTICES_SHOWN) ?? [nothing('통신사에 닿지 않습니다.')];
+  if (!items.length) items.push(nothing('좌석이 나면 제안받은 사람에게 알림이 갑니다.'));
+  renderList($('notices'), items, item => item.nothing ?? item.key, item => {
+    if (isNothing(item)) return el('li', { className: 'nothing', textContent: item.nothing });
+    const { to, seats, until } = item.notice;
+    return el('li', {}, el('time', { className: 'num', textContent: clock.format(new Date(item.receivedAt)) }),
+      el('p', {}, el('b', { textContent: to }), ` 님, ${nameOf(seats)} 좌석이 났습니다. ${clock.format(new Date(until))}까지 답해 주세요.`),
+      el('small'));
+  }, (row, item) => {
+    if (!isNothing(item)) row.lastChild.textContent = item.repeats ? `같은 알림이 ${item.repeats}번 더 와서 버렸습니다` : '';
+  });
+}
+
 const HOLDER_STATES = { OFFERED: '제안 중', CONFIRMED: '지금 주인', DECLINED: '거절', EXPIRED: '시간 초과', CANCELLED: '취소' };
 
 function renderHolders(holders) {
@@ -291,9 +340,11 @@ function renderMe() {
   let status = place?.status ?? 'NONE';
   if (status === 'SEATED' && !ticket) status = 'LEFT'; // 이어받은 좌석을 취소했다.
   if (status !== 'SEATED' && isClosed()) status = 'CLOSED';
-  const key = [board.show.id, status, place?.offer?.assignmentId, place?.offer?.expiresAt, ticket?.id].join();
+  const key = [board.show.id, status, place?.offer?.assignmentId, ticket?.id].join();
+  const deadline = box.querySelector('[data-expires-at]');
   if (box.dataset.key === key) {
     if (status === 'WAITING') box.querySelector('.ahead').textContent = teams(place.ahead);
+    if (status === 'OFFERED') deadline.dataset.expiresAt = place.offer.expiresAt; // 알림이 늦으면 마감이 미뤄진다.
     return;
   }
   // 바뀌자마자 누른 것은 앞의 버튼을 보고 누른 것이다. 수락을 두 번 누르면 두 번째가 방금 받은 좌석을 취소하게 된다.
@@ -304,6 +355,9 @@ function renderMe() {
   }
   box.dataset.key = key;
   if (status === 'OFFERED') toast(`${nameOf(place.offer.seats)} 좌석이 왔습니다.`);
+  if (status === 'WAITING' && deadline && Date.parse(deadline.dataset.expiresAt) <= now()) {
+    toast('알림이 갔는지 확인하지 못한 채 시간이 지나 제 순번으로 돌아왔습니다.');
+  }
   box.classList.toggle('my-turn', status === 'OFFERED');
 
   const say = (...parts) => el('p', {}, ...parts);
@@ -402,7 +456,8 @@ setInterval(tick, 200);
 
 let toastTimer;
 function toast(text) {
-  $('toast').textContent = text;
+  // 떠 있는 말을 똑같이 다시 적으면 화면 낭독기가 자꾸 읽는다.
+  if (!$('toast').classList.contains('shown') || $('toast').textContent !== text) $('toast').textContent = text;
   $('toast').classList.add('shown');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $('toast').classList.remove('shown'), 3200);
@@ -450,6 +505,10 @@ $('cancel-seat').onclick = () => act(() => {
   const seat = state.board.seats.find(one => one.id === state.seat.id);
   return cancelTicket(seat.assignmentId, seat.userId);
 }, false);
+$('carrier').onchange = ({ target }) => act(() => carrier('mode', { method: 'PUT', body: target.value }).catch(error => {
+  target.value = state.mode;
+  throw error;
+}));
 $('join-ten').onclick = () => act(() => Promise.all(Array.from({ length: 10 }, () => joinLine(someone(), someParty()))), false);
 $('auto').onclick = () => {
   setAuto(!state.auto);
@@ -465,15 +524,16 @@ function setAuto(on) {
 
 // ---- 자동 시연. 봇도 화면이 부르는 것과 같은 API만 부른다.
 
-/** 제안을 받은 봇은 한 번만 마음을 정한다. 넷 중 하나는 알림을 못 보고 시간을 넘긴다. */
+/** 알림을 받은 봇은 한 번만 마음을 정한다. 넷 중 하나는 알림을 보지 못하고 시간을 넘긴다. */
 function planFor(seat) {
   const dice = Math.random();
-  const offeredAt = Date.parse(seat.offeredAt);
   return {
     answer: dice < 0.5 ? 'accept' : dice < 0.75 ? 'decline' : null,
-    at: offeredAt + (0.2 + Math.random() * 0.6) * (Date.parse(seat.expiresAt) - offeredAt),
+    at: now() + (0.2 + Math.random() * 0.6) * (Date.parse(seat.expiresAt) - now()),
   };
 }
+
+const isTold = seat => seat.notifiedAt !== null || state.told.has(seat.assignmentId);
 
 async function botsAct({ seats, waitingCount }) {
   if (isClosed()) {
@@ -483,7 +543,7 @@ async function botsAct({ seats, waitingCount }) {
   }
   const work = [];
   const offered = seats.filter(seat => seat.state === 'OFFERED' && isBot(seat));
-  for (const seat of offered) {
+  for (const seat of offered.filter(isTold)) {
     if (!state.plans.has(seat.assignmentId)) state.plans.set(seat.assignmentId, planFor(seat));
     const plan = state.plans.get(seat.assignmentId);
     if (plan.answer && plan.at <= now()) {
@@ -546,3 +606,4 @@ function start() {
   });
 }
 start();
+pollCarrier();

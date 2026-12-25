@@ -37,7 +37,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: docker compose up -d --wait --wait-timeout 300
+      - run: docker compose up -d --build --wait --wait-timeout 300
       - run: scripts/smoke.sh
       - if: failure()
         run: docker compose logs

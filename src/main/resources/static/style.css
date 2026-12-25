@@ -84,7 +84,7 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
 
 .board {
   display: grid;
-  grid-template-columns: minmax(540px, 1fr) 330px 300px;
+  grid-template-columns: minmax(540px, 1fr) 356px 300px;
   gap: 12px;
   padding: 0 20px 20px;
   align-items: start;
@@ -97,7 +97,7 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
   min-width: 0;
 }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; margin-bottom: 10px; }
-.panel h2 { font-size: 15px; font-weight: 650; }
+.panel h2 { font-size: 15px; font-weight: 650; white-space: nowrap; }
 .demo { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* 나 */
@@ -198,8 +198,8 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
 #relay .OFFERED { background: var(--offer-soft); }
 #relay .OFFERED small { color: var(--ink); }
 
-/* 제안. 다섯 줄 자리를 비워 두어 아래 대기 줄이 출렁이지 않게 한다. */
-.offers { display: grid; gap: 6px; min-height: 254px; align-content: start; }
+/* 제안. 다섯 줄과 "그 밖에 몇 건" 자리를 비워 두어 아래 대기 줄이 출렁이지 않게 한다. */
+.offers { display: grid; gap: 6px; min-height: 286px; align-content: start; }
 .offers li {
   position: relative;
   display: flex;
@@ -211,8 +211,11 @@ button.primary { background: var(--ink); border-color: var(--ink); color: var(--
   background: var(--bg);
   overflow: hidden;
 }
+/* 좌석과 받은 사람, 그 아래에 "알림 확인 전" */
+.offers .to { flex: 1; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; line-height: 1.25; white-space: nowrap; }
 .offers b { font-weight: 650; }
-.offers .who { flex: 1; min-width: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.offers .to span { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }
+.offers small { grid-column: 1 / -1; font-size: 12px; line-height: 1.2; color: var(--ink-3); }
 .offers time { font-weight: 600; color: var(--offer-text); }
 .offers button { min-height: 30px; padding: 0 9px; font-size: 14px; border-radius: 7px; }
 .offers button + button { margin-left: -4px; }
@@ -239,6 +242,19 @@ li.nothing { background: none !important; padding-left: 0 !important; }
 .line li span { flex: 1; }
 .line li i { font-style: normal; }
 .line li em { font-style: normal; font-size: 13px; color: var(--won-text); }
+
+/* 받은 알림 */
+.carrier { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink-2); font-size: 14px; white-space: nowrap; }
+.carrier select { min-width: 0; min-height: 32px; padding: 0 6px; }
+/* 알림이 오가도 아래가 밀리지 않게 높이를 정해 둔다. 다 들어가지 않는 알림은 옆 칸으로 넘어가 보이지 않는다. */
+.notices { display: flex; flex-flow: column wrap; gap: 6px; height: 250px; overflow: hidden; }
+.notices li { width: 100%; padding: 8px 12px; border-radius: 4px 12px 12px 12px; background: var(--bg); font-size: 14px; }
+.notices li.nothing { padding: 10px 0; }
+.notices time { float: right; margin-left: 8px; color: var(--ink-3); font-size: 13px; }
+.notices b { font-weight: 650; }
+.notices small { font-size: 13px; color: var(--ink-3); }
+.notices small:empty { display: none; }
+.moves-head { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
 
 /* 움직임 */
 .moves { max-height: 640px; overflow: hidden; }
@@ -270,8 +286,13 @@ li.nothing { background: none !important; padding-left: 0 !important; }
 }
 .toast.shown { opacity: 1; transform: translate(-50%, 0); }
 
-@media (max-width: 1220px) {
+@media (max-width: 1259px) {
+  .board { grid-template-columns: minmax(0, 1fr) 300px 270px; }
+  .me { min-height: 86px; }
+}
+@media (max-width: 1099px) {
   .board { grid-template-columns: minmax(0, 1fr) 300px; }
+  .me { min-height: 64px; }
   .board > :last-child { grid-column: 1 / -1; }
   .moves { max-height: 300px; }
 }

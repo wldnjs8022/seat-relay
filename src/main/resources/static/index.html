@@ -59,9 +59,22 @@
       <ol id="line" class="line"></ol>
     </section>
 
-    <section class="panel" aria-labelledby="moves-title">
+    <section class="panel" aria-labelledby="notices-title">
       <div class="panel-head">
-        <h2 id="moves-title">방금 일어난 일</h2>
+        <h2 id="notices-title">받은 알림</h2>
+        <label class="carrier">
+          <span>가짜 통신사</span>
+          <select id="carrier">
+            <option value="OK">정상</option>
+            <option value="SLOW">1초 늦게 답함</option>
+            <option value="SILENT">받고 답하지 않음</option>
+            <option value="DOWN">받지 않음</option>
+          </select>
+        </label>
+      </div>
+      <ol id="notices" class="notices"></ol>
+      <div class="panel-head moves-head">
+        <h2>방금 일어난 일</h2>
       </div>
       <ol id="moves" class="moves"></ol>
     </section>
