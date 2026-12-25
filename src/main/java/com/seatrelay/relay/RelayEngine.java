@@ -7,13 +7,15 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 취소표를 다음 사람에게 넘기는 규칙. 공연 하나를 바꾸는 일은 모두 여기를 지난다.
+ * 취소표를 다음 사람에게 넘기는 규칙. 공연 하나를 바꾸는 일은 모두 여기를 지난다. 알림을 보내는 쪽(NoticeStore)만 여기를 거치지 않고, 알렸다는
+ * 표시와 늦은 알림의 마감을 고친다.
  *
  * <p>제안은 일행이 나란히 앉을 붙은 좌석 묶음 하나다. 둘이 온 사람이 앞에 있어도 한 자리만 비었으면 그 자리는 혼자 온 뒷사람에게 간다. 앞사람을
  * 기다리며 비워 두지 않는 까닭은 docs/adr/0003-parties.md에 있다.
  *
- * <p>부르는 쪽은 그 공연의 배타 잠금을 쥐고, 잠근 뒤에 읽은 시각을 {@code now}로 넘긴다. 그래서 여기에는 시계도 잠금도 없고,
- * 한 공연의 일은 한 번에 하나씩 일어난다고 믿어도 된다. {@link #joinIfNothingFits}만 공유 잠금으로 부른다.
+ * <p>부르는 쪽은 그 공연의 배타 잠금을 쥐고, 잠근 뒤에 읽은 시각을 {@code now}로 넘긴다. 그래서 여기에는 시계도 잠금도 없고, 한 공연의
+ * 좌석과 줄은 한 번에 하나씩 바뀐다고 믿어도 된다. 알렸다는 표시와 마감만 그사이에도 바뀔 수 있어서, 만료할 때는 고치고 돌려받은 행을 본다.
+ * {@link #joinIfNothingFits}만 공유 잠금으로 부른다.
  *
  * <p>새 짝이 생길 수 있는 일(좌석이 비거나, 빈 좌석이 있을 때 줄에 서거나 돌아오는 일)은 모두 {@link #offerEmptySeats}로 끝난다.
  * 수락과 제안 없이 나가는 일은 짝을 만들지 않고, {@link #joinIfNothingFits}는 그 일행이 앉을 묶음이 비어 있지 않을 때만 세운다. 그래서 제안할
@@ -94,7 +96,8 @@ public class RelayEngine {
             return live.get();
         }
         requireJoinable(show, partySize, now);
-        // 답하지 않고 시간을 넘긴 대기는 스위퍼가 아직 지나가지 않았어도 끝난 것이다. 맨 뒤에 새로 선다.
+        // 답하지 않고 시간을 넘긴 대기는 스위퍼가 아직 지나가지 않았어도 끝난 것이다. 맨 뒤에 새로 선다. 알리지 못한 제안이었고 그것이 마지막이
+        // 아니었으면 대기가 끝나지 않으므로, 새로 서지 않고 제 순번에 그대로 선다.
         overdue.ifPresent(offer -> expire(offer, now));
         Waiting waiting = store.joinLine(show.id(), userId, partySize, requestId, now);
         offerEmptySeats(show, now);
@@ -110,6 +113,10 @@ public class RelayEngine {
                 Assignment offer = forgiveOutage(show, store.findOpenOffer(waitingId).orElseThrow(), now);
                 if (isOverdue(offer, now)) {
                     expire(offer, now);
+                    // 알리지 못한 제안이라 줄로 돌아왔어도, 나가겠다고 한 사람이다.
+                    if (waiting(show, waitingId, userId).status() == WaitingStatus.WAITING) {
+                        store.leaveLine(waitingId, WaitingStatus.WAITING, WaitingStatus.LEFT, now);
+                    }
                 } else {
                     store.release(offer, AssignmentStatus.DECLINED, now);
                     store.leaveLine(waitingId, WaitingStatus.OFFERED, WaitingStatus.LEFT, now);
@@ -145,12 +152,7 @@ public class RelayEngine {
         Assignment offer = assignment(show, assignmentId, userId);
         switch (offer.status()) {
             case OFFERED -> {
-                store.release(requireInTime(show, offer, now), AssignmentStatus.DECLINED, now);
-                if (waiting(show, offer.waitingId(), userId).offers() < maxOffers) {
-                    store.returnToLine(offer.waitingId());
-                } else {
-                    store.leaveLine(offer.waitingId(), WaitingStatus.OFFERED, WaitingStatus.LEFT, now);
-                }
+                keepPlace(store.release(requireInTime(show, offer, now), AssignmentStatus.DECLINED, now), WaitingStatus.LEFT, now);
                 offerEmptySeats(show, now);
             }
             case DECLINED -> {
@@ -193,9 +195,28 @@ public class RelayEngine {
         return overdue.size();
     }
 
+    /**
+     * 알렸는데 답하지 않은 사람은 줄에서 뺀다. 알리지 못했거나 너무 늦게 알렸으면 답할 수 없었던 사람이다. 거절한 사람처럼 제 순번을 지킨다.
+     */
     private void expire(Assignment offer, Instant now) {
-        store.release(offer, AssignmentStatus.EXPIRED, now);
-        store.leaveLine(offer.waitingId(), WaitingStatus.OFFERED, WaitingStatus.LAPSED, now);
+        // 읽고 나서 고치기 전에 알렸다는 표시가 들어왔을 수 있다. 그래서 offer가 아니라 돌려받은 행을 본다.
+        Assignment expired = store.release(offer, AssignmentStatus.EXPIRED, now);
+        boolean couldAnswer = expired.notifiedAt() != null
+                && !expired.notifiedAt().plus(window.leastToAnswer()).isAfter(expired.expiresAt());
+        if (couldAnswer) {
+            store.leaveLine(expired.waitingId(), WaitingStatus.OFFERED, WaitingStatus.LAPSED, now);
+        } else {
+            keepPlace(expired, WaitingStatus.LAPSED, now);
+        }
+    }
+
+    /** 받은 묶음을 놓은 사람을 제 순번으로 돌려보낸다. 그것이 마지막 제안이었으면 {@code ifLast}로 줄에서 뺀다. */
+    private void keepPlace(Assignment over, WaitingStatus ifLast, Instant now) {
+        if (store.findWaiting(over.waitingId()).orElseThrow().offers() < maxOffers) {
+            store.returnToLine(over.waitingId());
+        } else {
+            store.leaveLine(over.waitingId(), WaitingStatus.OFFERED, ifLast, now);
+        }
     }
 
     /**
@@ -229,7 +250,7 @@ public class RelayEngine {
         }
     }
 
-    /** 새로 줄을 설 수 없으면 거절한다. 이미 서 있는 사람에게는 묻지 않는다. */
+    /** 새로 줄을 설 수 없으면 거절한다. 이미 서 있는 사람에게는 묻지 않는다. 마감이 막 지나 스위퍼를 기다리는 사람에게만 묻는다. */
     private void requireJoinable(Show show, int partySize, Instant now) {
         if (window.expiresAt(now, show.offersCloseAt()).isEmpty()) {
             throw new RelayException(Code.SHOW_CLOSED, "마감이 가까워 더 이상 대기를 받지 않습니다.");

@@ -23,7 +23,8 @@ import org.springframework.jdbc.core.simple.JdbcClient.StatementSpec;
 import org.springframework.stereotype.Repository;
 
 /**
- * PostgreSQL 저장소. 부르는 쪽이 이미 공연 잠금({@link ShowLock})을 쥐고 있으므로 행을 따로 잠그지 않는다.
+ * PostgreSQL 저장소. 부르는 쪽이 이미 공연 잠금({@link ShowLock})을 쥐고 있으므로 행을 따로 잠그지 않는다. 공연 잠금 없이 배정을 고치는 것은
+ * {@link NoticeStore}뿐이고, 왜 부딪히지 않는지도 거기에 적었다.
  *
  * <p>상태를 바꾸는 UPDATE에는 모두 지금 상태를 조건으로 단다. 공연 잠금이 있으면 늘 맞는 조건이지만, 잠금을 잊은 코드가 생겼을
  * 때 남의 결과를 조용히 덮어쓰지 않고 실패하게 한다.
@@ -205,7 +206,11 @@ public class JdbcRelayStore implements RelayStore {
 
     @Override
     public Assignment extend(Assignment offer, Instant expiresAt) {
-        return jdbc.sql("UPDATE assignments SET expires_at = :expiresAt WHERE id = :id AND status = 'OFFERED' RETURNING *")
+        return jdbc.sql("""
+                        UPDATE assignments SET expires_at = :expiresAt, notified_at = NULL, notice_due_at = offered_at
+                        WHERE id = :id AND status = 'OFFERED'
+                        RETURNING *
+                        """)
                 .param("id", offer.id())
                 .param("expiresAt", utc(expiresAt))
                 .query(JdbcRelayStore::assignment)
@@ -224,15 +229,18 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     @Override
-    public void release(Assignment assignment, AssignmentStatus endedAs, Instant now) {
-        changeOne(jdbc.sql("""
+    public Assignment release(Assignment assignment, AssignmentStatus endedAs, Instant now) {
+        Assignment ended = jdbc.sql("""
                         UPDATE assignments SET status = :endedAs, ended_at = :now
                         WHERE id = :id AND status = :status
+                        RETURNING *
                         """)
                 .param("id", assignment.id())
                 .param("status", assignment.status().name())
                 .param("endedAs", endedAs.name())
-                .param("now", utc(now)));
+                .param("now", utc(now))
+                .query(JdbcRelayStore::assignment)
+                .single();
         SeatBlock seats = assignment.seats();
         change(seats.count(), jdbc.sql("""
                         UPDATE seats SET empty_since = :now
@@ -242,6 +250,7 @@ public class JdbcRelayStore implements RelayStore {
                 .param("first", seats.first())
                 .param("last", seats.last())
                 .param("now", utc(now)));
+        return ended;
     }
 
     @Override
@@ -289,7 +298,7 @@ public class JdbcRelayStore implements RelayStore {
                 new SeatBlock(rs.getInt("first_position"), rs.getInt("seat_count")),
                 rs.getObject("waiting_id", Long.class), rs.getString("user_id"),
                 AssignmentStatus.valueOf(rs.getString("status")), instant(rs, "offered_at"), instant(rs, "expires_at"),
-                instant(rs, "confirmed_at"), instant(rs, "ended_at"));
+                instant(rs, "notified_at"), instant(rs, "confirmed_at"), instant(rs, "ended_at"));
     }
 
     static Instant instant(ResultSet rs, String column) throws SQLException {

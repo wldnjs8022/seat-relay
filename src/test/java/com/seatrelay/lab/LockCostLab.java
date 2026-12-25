@@ -3,11 +3,11 @@ package com.seatrelay.lab;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.seatrelay.relay.Assignment;
-import com.seatrelay.relay.OfferWindow;
 import com.seatrelay.relay.RelayEngine;
 import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.relay.Show;
 import com.seatrelay.relay.Waiting;
+import com.seatrelay.relay.Windows;
 import com.seatrelay.service.OfferSweeper;
 import com.seatrelay.service.RelayProperties;
 import com.seatrelay.service.RelayService;
@@ -81,7 +81,7 @@ class LockCostLab {
     private static final int CONNECTIONS_PER_SERVER = 20;
     private static final Duration WINDOW = Duration.ofMinutes(10);
     private static final RelayProperties PROPERTIES =
-            new RelayProperties(new OfferWindow(WINDOW, WINDOW, 1), 2, Duration.ZERO);
+            new RelayProperties(Windows.fixed(WINDOW), 2, Duration.ZERO);
 
     /** 이 스레드가 방금 보낸 요청에서 DB가 되돌린 트랜잭션의 수. 보내기 전에 0으로 둔다. */
     private static final ThreadLocal<Integer> ROLLED_BACK = ThreadLocal.withInitial(() -> 0);
@@ -398,7 +398,7 @@ class LockCostLab {
                 request.get();
             }
         }
-        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW)).isEmpty();
+        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW, 2)).isEmpty();
         return everyoneJoined;
     }
 
@@ -442,8 +442,8 @@ class LockCostLab {
     /** 제안 {@code offers}개가 방금 마감됐고 그 좌석만큼의 사람이 혼자 와서 기다리는 공연 하나, 하나만 그런 공연 하나. 스위퍼 하나가 한 바퀴 돈다. */
     private static Backlog clear(LabDatabase db, int offers, int seatsPerOffer) {
         long crowded = everyOfferJustExpired(db, offers, seatsPerOffer);
+        db.jdbc.sql("ANALYZE").update(); // 다음 공연의 마감보다 먼저 한다. 통계를 만드는 동안 기다린 것으로 세면 안 된다
         long neighbour = everyOfferJustExpired(db, 1, 1);
-        db.jdbc.sql("ANALYZE").update();
 
         List<Long> turns = new ArrayList<>();
         long started = System.nanoTime();
@@ -453,7 +453,9 @@ class LockCostLab {
             public int expireOverdue(long show, int limit) {
                 long from = System.nanoTime();
                 int handled = super.expireOverdue(show, limit);
-                turns.add((System.nanoTime() - from) / 1_000_000);
+                if (show == crowded) {
+                    turns.add((System.nanoTime() - from) / 1_000_000);
+                }
                 return handled;
             }
         });
@@ -470,6 +472,7 @@ class LockCostLab {
                         rs.getObject("neighbour") == null ? null : rs.getLong("neighbour"))).single();
     }
 
+    /** 10분 전에 알린 제안들이다. 알리지 못했거나 방금 알린 사람은 시간이 지나도 줄을 떠나지 않아서, 좌석이 다음 사람에게 가지 않는다. */
     private static long everyOfferJustExpired(LabDatabase db, int offers, int seatsPerOffer) {
         long showId = db.jdbc.sql("""
                         INSERT INTO shows (title, offers_close_at, max_party) VALUES ('backlog', now() + interval '1 day', 4)
@@ -490,9 +493,9 @@ class LockCostLab {
                 .update();
         db.jdbc.sql("""
                         INSERT INTO assignments (show_id, first_position, seat_count, waiting_id, user_id, status, offered_at,
-                                                 expires_at)
+                                                 notified_at, expires_at)
                         SELECT :id, (n - 1) * party_size + 1, party_size, id, user_id, 'OFFERED',
-                               now() - interval '1 minute', clock_timestamp()
+                               now() - interval '10 minutes', now() - interval '10 minutes', clock_timestamp()
                         FROM (SELECT *, row_number() OVER (ORDER BY id) AS n FROM waitings
                               WHERE show_id = :id AND status = 'OFFERED') late
                         """).param("id", showId).update();
@@ -510,7 +513,7 @@ class LockCostLab {
     }
 
     /** 다른 공연 하나와 거기 줄을 선 2만 명. 테이블마다 통계도 만든다. 쓰던 DB라면 autovacuum이 이미 해 두었을 일이다. */
-    private static void anotherShow(LabDatabase db) {
+    static void anotherShow(LabDatabase db) {
         long showId = new ShowStore(db.jdbc).createSoldOut("다른 공연", Instant.now().plus(Duration.ofDays(1)), 1, 100);
         db.jdbc.sql("""
                         INSERT INTO waitings (show_id, user_id, party_size, status, joined_at)
@@ -580,7 +583,7 @@ class LockCostLab {
             }
         }
         // 잠금을 바꿔도 약속은 똑같이 지켜야 속도만 견줄 수 있다.
-        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW)).isEmpty();
+        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW, 2)).isEmpty();
         return new Cost(joined.get(), waits, cancelled, refused.get(), joinsRolledBack.get(), cancelsRolledBack);
     }
 

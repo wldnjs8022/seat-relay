@@ -28,7 +28,7 @@ public class BoardReader {
      */
     private static final int COUNTED = 1000;
     /** 배정 하나의 좌석 이름. 좌석을 조인하면 배정이 좌석 수만큼 되풀이되므로 배열 하나로 모은다. */
-    private static final String LABELS = """
+    static final String LABELS = """
             (SELECT array_agg(s.label ORDER BY s.position) FROM seats s
              WHERE s.show_id = a.show_id AND s.position BETWEEN a.first_position AND a.last_position) AS labels
             """;
@@ -43,9 +43,10 @@ public class BoardReader {
     /**
      * @param assignmentId 좌석을 쥔 배정. 비어 있으면 null이다. 한 묶음의 좌석은 이 번호가 같다. waitingId와 expiresAt은 제안받은 좌석에만
      *     있다.
+     * @param notifiedAt 알린 때. 제안했지만 아직 알리지 못했으면 null이다.
      */
     public record BoardSeat(long id, String label, SeatState state, Long assignmentId, String userId, Long waitingId,
-            Instant offeredAt, Instant expiresAt) {
+            Instant offeredAt, Instant expiresAt, Instant notifiedAt) {
     }
 
     public record Person(long waitingId, String userId, int partySize) {
@@ -123,10 +124,10 @@ public class BoardReader {
 
     private static BoardSeat seat(long id, String label, Assignment holder) {
         if (holder == null) {
-            return new BoardSeat(id, label, SeatState.EMPTY, null, null, null, null, null);
+            return new BoardSeat(id, label, SeatState.EMPTY, null, null, null, null, null, null);
         }
         return new BoardSeat(id, label, holder.status() == AssignmentStatus.OFFERED ? SeatState.OFFERED : SeatState.TAKEN,
-                holder.id(), holder.userId(), holder.waitingId(), holder.offeredAt(), holder.expiresAt());
+                holder.id(), holder.userId(), holder.waitingId(), holder.offeredAt(), holder.expiresAt(), holder.notifiedAt());
     }
 
     private List<Person> line(long showId) {
@@ -233,7 +234,7 @@ public class BoardReader {
         return new Answer(assignment.id(), seats, assignment.status());
     }
 
-    private static List<String> labels(ResultSet rs) throws SQLException {
+    static List<String> labels(ResultSet rs) throws SQLException {
         return List.of((String[]) rs.getArray("labels").getArray());
     }
 }

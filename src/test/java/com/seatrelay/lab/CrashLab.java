@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.seatrelay.SeatRelayApplication;
+import com.seatrelay.carrier.FakeCarrier;
 import com.seatrelay.lab.LabDatabase.Cut;
 import com.seatrelay.relay.Assignment;
 import com.seatrelay.relay.AssignmentStatus;
@@ -62,6 +63,8 @@ import tools.jackson.databind.json.JsonMapper;
 class CrashLab {
 
     private static final Duration WINDOW = Duration.ofSeconds(1);
+    /** 알림이 늦으면 마감을 이만큼까지 미룬다. 견주는 두 구현이 똑같이 그런다. */
+    private static final Duration NOTICE_GRACE = Duration.ofSeconds(2);
     private static final int SHOWS = 2;
     private static final int SEATS = 12;
     /** 처음에 1장, 2장, 3장, 1장, ... 씩 팔렸다. */
@@ -97,10 +100,11 @@ class CrashLab {
      * @param prolonged 10초 넘게 늦게 발견되어 답할 시간을 새로 받은 제안. 넘기기까지 걸린 시간으로는 드러나지 않는다
      * @param errors 503이 아닌 5xx. 다시 보내라는 답이 아니라 서버의 결함이다
      * @param offersToParties {@code offers} 가운데 둘이나 셋이 온 일행에게 간 것. 0이면 일행을 시험하지 않은 것이다
+     * @param notices 통신사가 받은 알림. 사람들이 대개 곧바로 답해서, 알리기 전에 끝나는 제안이 더 많다
      */
     private record Tally(String name, int kills, Cut cutByKills, int freezes, Cut cutByFreezes, int answered, int retried,
             int broken, int forgotten, int twice, int stuck, int prolonged, int errors, Map<String, Long> longestHandOver,
-            int offers, int offersToParties) {
+            int offers, int offersToParties, int notices) {
     }
 
     /** 고장 하나를 낸 때부터 두 서버가 모두 돌아온 때까지. */
@@ -121,8 +125,9 @@ class CrashLab {
         Map<String, Integer> backInLine = new LinkedHashMap<>();
         for (boolean sameKey : new boolean[] {false, true}) {
             try (LabDatabase db = new LabDatabase("resend_" + sameKey, 2);
-                    ServerProcess one = server(SeatRelayApplication.class, 18111, db, WINDOW);
-                    ServerProcess two = server(SeatRelayApplication.class, 18112, db, WINDOW);
+                    FakeCarrier carrier = new FakeCarrier("127.0.0.1", 0);
+                    ServerProcess one = server(SeatRelayApplication.class, 18111, db, carrier, WINDOW);
+                    ServerProcess two = server(SeatRelayApplication.class, 18112, db, carrier, WINDOW);
                     HttpClient http = HttpClient.newHttpClient()) {
                 long showId = new ShowStore(db.jdbc).createSoldOut("resend", Instant.now().plus(Duration.ofHours(1)), 1, 1);
                 one.start();
@@ -173,7 +178,8 @@ class CrashLab {
     @Test
     void everyServerIsDownUntilLongAfterTheDeadline() throws Exception {
         try (LabDatabase db = new LabDatabase("outage", 2);
-                ServerProcess one = server(SeatRelayApplication.class, 18113, db, QUIET_WINDOW);
+                FakeCarrier carrier = new FakeCarrier("127.0.0.1", 0);
+                ServerProcess one = server(SeatRelayApplication.class, 18113, db, carrier, QUIET_WINDOW);
                 HttpClient http = HttpClient.newHttpClient()) {
             one.start();
             one.awaitHealthy(http);
@@ -194,7 +200,7 @@ class CrashLab {
     }
 
     /**
-     * 공연마다 제안이 하나씩 열려 있을 때 그 제안을 보낸 서버가 사라지고 돌아오지 않는다. 그 뒤로는 아무도 아무것도 요청하지 않는다. 남은
+     * 공연마다 제안이 하나씩 열려 있을 때 그 제안을 만든 서버가 사라지고 돌아오지 않는다. 그 뒤로는 아무도 아무것도 요청하지 않는다. 남은
      * 서버가 스스로 알아채야 한다.
      */
     @Test
@@ -211,7 +217,7 @@ class CrashLab {
             }
         }
 
-        StringBuilder csv = new StringBuilder("방법,제안을 보낸 서버에 한 일,제안,다음 사람에게 넘어간 제안,마감 뒤 넘기기까지 가장 오래(ms)\n");
+        StringBuilder csv = new StringBuilder("방법,제안을 만든 서버에 한 일,제안,다음 사람에게 넘어간 제안,마감 뒤 넘기기까지 가장 오래(ms)\n");
         rows.forEach(row -> csv.append(String.join(",", row.name(), row.fault(), "" + QUIET_SHOWS, "" + row.handedOver(),
                 row.slowestMillis() == null ? "" : "" + row.slowestMillis())).append('\n'));
         System.out.println(csv);
@@ -226,8 +232,9 @@ class CrashLab {
 
     private static Quiet quiet(String name, String fault, String database, Class<?> main, int port) throws Exception {
         try (LabDatabase db = new LabDatabase(database, 2);
-                ServerProcess one = server(main, port, db, QUIET_WINDOW);
-                ServerProcess two = server(main, port + 1, db, QUIET_WINDOW);
+                FakeCarrier carrier = new FakeCarrier("127.0.0.1", 0);
+                ServerProcess one = server(main, port, db, carrier, QUIET_WINDOW);
+                ServerProcess two = server(main, port + 1, db, carrier, QUIET_WINDOW);
                 HttpClient http = HttpClient.newHttpClient()) {
             one.start();
             two.start();
@@ -265,7 +272,8 @@ class CrashLab {
         return db.jdbc.sql("SELECT id FROM assignments WHERE status = 'OFFERED' ORDER BY id").query(Long.class).list();
     }
 
-    private static ServerProcess server(Class<?> main, int port, LabDatabase db, Duration window) throws IOException {
+    private static ServerProcess server(Class<?> main, int port, LabDatabase db, FakeCarrier carrier, Duration window)
+            throws IOException {
         Path logs = Files.createDirectories(Path.of("build/crash-lab"));
         // 어느 서버의 연결인지 DB에서 알아볼 수 있게 이름을 붙인다.
         String url = db.url + (db.url.contains("?") ? "&" : "?") + "ApplicationName=" + port;
@@ -273,7 +281,10 @@ class CrashLab {
                 List.of("--spring.datasource.url=" + url, "--spring.datasource.username=" + db.user,
                         "--spring.datasource.password=" + db.password, "--relay.offer-window.min=" + window.toMillis() + "ms",
                         "--relay.offer-window.max=" + window.toMillis() + "ms", "--relay.offer-window.rounds=1",
-                        "--spring.main.banner-mode=off", "--logging.level.root=warn"));
+                        "--relay.offer-window.night.until=00:00",
+                        "--relay.offer-window.notice-grace=" + NOTICE_GRACE.toMillis() + "ms",
+                        "--relay.carrier-url=http://127.0.0.1:" + carrier.port(), "--spring.main.banner-mode=off",
+                        "--logging.level.root=warn"));
     }
 
     /**
@@ -299,6 +310,7 @@ class CrashLab {
         assertThat(relay.prolonged()).isZero();
         assertThat(relay.errors()).isZero();
         assertThat(relay.offersToParties()).isGreaterThan(100);
+        assertThat(relay.notices()).isGreaterThan(100);
         // 둘을 함께 죽일 때 나중에 죽는 서버만 때를 고르지 않는다.
         assertThat(relay.cutByKills().open()).isGreaterThanOrEqualTo(relay.kills() - CYCLES);
         assertThat(relay.cutByFreezes().open()).isGreaterThanOrEqualTo(relay.freezes());
@@ -309,8 +321,9 @@ class CrashLab {
 
     private static Tally run(String name, String database, Class<?> main, int port) throws Exception {
         try (LabDatabase db = new LabDatabase(database, 4);
-                ServerProcess one = server(main, port, db, WINDOW);
-                ServerProcess two = server(main, port + 1, db, WINDOW);
+                FakeCarrier carrier = new FakeCarrier("127.0.0.1", 0);
+                ServerProcess one = server(main, port, db, carrier, WINDOW);
+                ServerProcess two = server(main, port + 1, db, carrier, WINDOW);
                 HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(500)).build()) {
             List<Long> shows = IntStream.range(0, SHOWS).mapToObj(i -> new ShowStore(db.jdbc)
                     .createSoldOut("crash " + i, Instant.now().plus(Duration.ofHours(1)), 1, SEATS, BOOKINGS)).toList();
@@ -327,11 +340,11 @@ class CrashLab {
             // 두 서버가 모두 살아 있다. 남은 제안이 끝날 시간을 넉넉히 준다.
             Thread.sleep(WINDOW.plusSeconds(2));
 
-            return tally(name, db, shows, crowd, chaos);
+            return tally(name, db, carrier, shows, crowd, chaos);
         }
     }
 
-    private static Tally tally(String name, LabDatabase db, List<Long> shows, Crowd crowd, Chaos chaos) {
+    private static Tally tally(String name, LabDatabase db, FakeCarrier carrier, List<Long> shows, Crowd crowd, Chaos chaos) {
         List<String> broken = new ArrayList<>();
         Map<String, Long> longestHandOver = new HashMap<>();
         Map<Long, AssignmentStatus> statuses = new ConcurrentHashMap<>();
@@ -342,8 +355,9 @@ class CrashLab {
         int offersToParties = 0;
         for (long showId : shows) {
             RelaySnapshot after = JdbcSnapshots.read(db.jdbc, showId);
-            broken.addAll(RelayPromises.broken(after, WINDOW));
-            prolonged += RelayPromises.prolonged(after, WINDOW).size();
+            broken.addAll(RelayPromises.broken(after, WINDOW, 2));
+            broken.addAll(RelayPromises.misdelivered(after, JdbcSnapshots.delivered(db.jdbc, showId, carrier)));
+            prolonged += RelayPromises.prolonged(after, WINDOW.plus(NOTICE_GRACE)).size();
             after.waitings().forEach(waiting -> waitings.add(waiting.id()));
             for (Assignment assignment : after.assignments()) {
                 statuses.put(assignment.id(), assignment.status());
@@ -368,14 +382,14 @@ class CrashLab {
                 .query(Integer.class).single();
         return new Tally(name, chaos.kills, db.cutByKills(), chaos.freezes, db.cutByFreezes(),
                 crowd.promises.size(), crowd.retries.get(), broken.size(), (int) forgotten, twice, stuck, prolonged,
-                crowd.errors.get(), longestHandOver, offers, offersToParties);
+                crowd.errors.get(), longestHandOver, offers, offersToParties, carrier.received().size());
     }
 
     private static void report(List<Tally> tallies) throws IOException {
         StringBuilder csv = new StringBuilder("방법,kill -9,그때 끊긴 트랜잭션,그 가운데 이미 쓴 것,kill -STOP,"
                 + "그때 끊긴 트랜잭션,그 가운데 이미 쓴 것,성공했다고 답한 요청,다시 보낸 요청,어긴 약속,답과 다른 결과,줄에 두 번 선 사람,"
                 + "묶인 좌석(24석 가운데),시간을 새로 받은 제안,503이 아닌 오류,넘기기까지 가장 오래(ms): 평소,하나를 죽였을 때,"
-                + "하나를 멈췄을 때,둘 다 죽였을 때,제안,그 가운데 둘이나 셋에게 간 것\n");
+                + "하나를 멈췄을 때,둘 다 죽였을 때,제안,그 가운데 둘이나 셋에게 간 것,통신사가 받은 알림\n");
         for (Tally tally : tallies) {
             csv.append(String.join(",", tally.name(), "" + tally.kills(), "" + tally.cutByKills().open(),
                     "" + tally.cutByKills().written(), "" + tally.freezes(), "" + tally.cutByFreezes().open(),
@@ -383,8 +397,8 @@ class CrashLab {
                     "" + tally.forgotten(), "" + tally.twice(), "" + tally.stuck(), "" + tally.prolonged(), "" + tally.errors(),
                     "" + tally.longestHandOver().get(CALM),
                     "" + tally.longestHandOver().get(KILL_ONE), "" + tally.longestHandOver().get(FREEZE_ONE),
-                    "" + tally.longestHandOver().get(KILL_BOTH), "" + tally.offers(), "" + tally.offersToParties()))
-                    .append('\n');
+                    "" + tally.longestHandOver().get(KILL_BOTH), "" + tally.offers(), "" + tally.offersToParties(),
+                    "" + tally.notices())).append('\n');
         }
         System.out.println(csv);
         Files.writeString(Path.of("docs/results/crash.csv"), csv);

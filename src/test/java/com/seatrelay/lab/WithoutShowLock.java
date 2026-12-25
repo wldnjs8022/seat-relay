@@ -20,8 +20,8 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 공연 잠금 없이 같은 일을 하는 서비스. 규칙과 테이블, 빈 좌석과 줄을 읽는 SQL은 이 프로젝트와 같고, 겹치는 요청을 막는 방법만
- * {@link Way}에 따라 다르다.
+ * 공연 잠금 없이 같은 일을 하는 서비스. 겹치는 요청을 막는 방법은 {@link Way}에 따라 다르고, 테이블과 빈 좌석과 줄을 읽는 SQL은 이
+ * 프로젝트와 같다. 규칙은 실험에서 쓰이는 것만 옮겼다. 알리지 못한 사람의 순번을 지키거나 제안을 두 번까지만 주는 규칙은 없다.
  *
  * <p>좌석을 비우거나 줄을 바꾸는 요청은 모두 끝에 배정까지 한다. 그러니 한쪽이 먼저 커밋했다면 다른 쪽이 짝을 짓는다. 교착이나 직렬화
  * 실패로 되돌려진 트랜잭션은 처음부터 다시 한다. 상대를 일부러 허술하게 만들면 견주는 뜻이 없다.

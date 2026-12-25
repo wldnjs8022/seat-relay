@@ -7,7 +7,8 @@ import java.time.Instant;
  *
  * @param waitingId 제안을 받은 대기. 처음 예매한 표면 null이다.
  * @param expiresAt 답할 수 있는 마감. 처음 예매한 표면 null이다.
+ * @param notifiedAt 통신사가 알림을 받아 두었다는 답을 적은 때. 아직 알리지 못했으면 null이다.
  */
 public record Assignment(long id, long showId, SeatBlock seats, Long waitingId, String userId, AssignmentStatus status,
-        Instant offeredAt, Instant expiresAt, Instant confirmedAt, Instant endedAt) {
+        Instant offeredAt, Instant expiresAt, Instant notifiedAt, Instant confirmedAt, Instant endedAt) {
 }

@@ -14,22 +14,24 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.stream.IntStream;
 
 /**
- * 공연 하나의 마감 전 며칠을 가상 시간으로 돌린다. 공연 마감은 저녁 6시다. 실험 3과 5가 함께 쓴다.
+ * 공연 하나의 마감 전 며칠을 가상 시간으로 돌린다. 공연 마감은 저녁 6시다. 실험 3, 5, 6이 함께 쓴다.
  *
  * <p>규칙은 서버와 같은 {@link RelayEngine}이고 저장소만 메모리다. 사람들이 언제 취소하고({@link Cancelling}) 알림을 얼마 만에 보는지는
  * ({@link Crowd}) 실제 데이터가 아니라 가정이다. 정책마다 똑같은 공연을 준다. 취소가 나오는 때도, 같은 사람이 n번째 제안에 보이는 반응도
  * 정책과 상관없이 같다. 그래서 차이는 정책에서만 온다.
  *
- * <p>받고 싶었는데 늦은 사람은 그때 맨 뒤에 다시 선다. 다시 서지 않는다고 하면 짧은 시간은 줄이 바닥나서 좌석을 비우는데, 그것은 답할 시간이
- * 아니라 줄의 길이를 잰 것이다.
+ * <p>사람들은 알림으로만 제안을 안다. 실험 3과 5에서는 제안하자마자 알린다({@link Notices#AT_ONCE}). 받고 싶었는데 늦은 사람은 그때 맨 뒤에 다시
+ * 선다. 다시 서지 않는다고 하면 짧은 시간은 줄이 바닥나서 좌석을 비우는데, 그것은 답할 시간이 아니라 줄의 길이를 잰 것이다.
  */
 final class Simulation {
 
@@ -37,8 +39,28 @@ final class Simulation {
 
     static final Instant CLOSE = Instant.parse("2100-01-15T18:00:00Z");
 
+    enum Answer { ACCEPT, DECLINE, LEAVE, NOTHING }
+
+    /** 알림을 받은 사람이 {@code at}에 하려는 일. 그때 마감이 지났으면 하지 못한다. */
+    record Reaction(Answer answer, Instant at) {
+
+        boolean takesItBy(Instant deadline) {
+            return answer == Answer.ACCEPT && at.isBefore(deadline);
+        }
+    }
+
+    /** 제안을 받은 사람들. */
+    interface People {
+
+        /**
+         * @param nth 이 사람이 전에 받은 알림의 수
+         * @param waited 처음 줄을 선 때부터 지난 시간
+         */
+        Reaction react(long show, int person, int nth, Duration waited, Instant toldAt);
+    }
+
     /**
-     * 제안을 받은 사람들.
+     * 실험 3과 5의 사람들.
      *
      * @param medianMinutes 알림을 보고 답하기까지 걸리는 시간의 중앙값. 로그 정규 분포다.
      * @param spread 그 분포의 폭. 1.2면 열에 한 명은 중앙값의 4.7배가 넘게 걸린다.
@@ -48,22 +70,24 @@ final class Simulation {
      * @param patienceDays 줄을 선 뒤 마음이 식기까지 걸리는 날의 평균. 지수 분포다. 식은 사람은 줄에 남아 있어도 제안을 보지 않는다.
      */
     record Crowd(String name, double medianMinutes, double spread, double neverSees, double accepts, double sleeps,
-            double patienceDays) {
+            double patienceDays) implements People {
 
         /** 아무리 오래 기다려도 마음이 식지 않는다. */
         Crowd(String name, double medianMinutes, double spread, double neverSees, double accepts, double sleeps) {
             this(name, medianMinutes, spread, neverSees, accepts, sleeps, Double.POSITIVE_INFINITY);
         }
 
-        private Reaction react(long show, long person, int nth, Duration waited, Instant offeredAt) {
-            SplittableRandom random = new SplittableRandom(show * 1_000_003 + person * 31 + nth);
+        @Override
+        public Reaction react(long show, int person, int nth, Duration waited, Instant toldAt) {
+            SplittableRandom random = new SplittableRandom(show * 1_000_003 + person * 31L + nth);
             boolean sees = random.nextDouble() >= neverSees && stillCares(show, person, waited);
             boolean willing = random.nextDouble() < accepts;
             double minutes = medianMinutes * Math.exp(spread * gaussian(random));
-            Instant morning = offeredAt.truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(8));
-            boolean asleep = random.nextDouble() < sleeps && offeredAt.isBefore(morning);
-            Instant noticedFrom = asleep ? morning : offeredAt;
-            return new Reaction(sees, willing, noticedFrom.plusMillis((long) (minutes * 60_000)));
+            Instant morning = toldAt.truncatedTo(ChronoUnit.DAYS).plus(Duration.ofHours(8));
+            boolean asleep = random.nextDouble() < sleeps && toldAt.isBefore(morning);
+            Instant noticedFrom = asleep ? morning : toldAt;
+            return new Reaction(!sees ? Answer.NOTHING : willing ? Answer.ACCEPT : Answer.DECLINE,
+                    noticedFrom.plusMillis((long) (minutes * 60_000)));
         }
 
         /** 마음이 식는 때는 사람마다 한 번 정해진다. 몇 번째 제안인지, 어떤 정책인지와 상관없다. */
@@ -73,7 +97,42 @@ final class Simulation {
         }
     }
 
-    private record Reaction(boolean sees, boolean accepts, Instant answersAt) {
+    /** 알림이 언제 나가는가. 제안이 그 전에 끝나면 나가지 않는다. */
+    interface Notices {
+
+        Notices AT_ONCE = (show, person, nth, offeredAt) -> Optional.of(offeredAt);
+
+        /**
+         * @param nth 이 사람이 전에 받은 제안의 수
+         * @return 빈 값이면 끝내 나가지 않는다.
+         */
+        Optional<Instant> goesOut(long show, int person, int nth, Instant offeredAt);
+    }
+
+    /** 답할 시간을 세는 방식. 실험 6은 이것만 바꿔 가며 견준다. */
+    interface Counting {
+
+        /** 제안한 때부터 센다. 제안하자마자 알릴 때는 서버도 이렇게 센다. */
+        Counting FROM_THE_OFFER = new Counting() { };
+
+        /**
+         * 알리기 전의 마감.
+         *
+         * @param expiresAt 제안한 때부터 센 마감
+         */
+        default Instant untold(Instant offeredAt, Instant expiresAt) {
+            return expiresAt;
+        }
+
+        /** {@code toldAt}에 알린 뒤의 마감. */
+        default Instant told(Assignment offer, Instant toldAt) {
+            return offer.expiresAt();
+        }
+
+        /** 알리지 못한 채 시간이 지난 사람이 제 순번을 지키는가. */
+        default boolean untoldKeepTheirPlace() {
+            return true;
+        }
     }
 
     /**
@@ -164,14 +223,19 @@ final class Simulation {
         }
     }
 
-    record Rules(OfferWindow window, int maxOffers, Allocation allocation) {
+    record Rules(OfferWindow window, int maxOffers, Allocation allocation, Counting counting) {
+
+        Rules(OfferWindow window, int maxOffers, Allocation allocation) {
+            this(window, maxOffers, allocation, Counting.FROM_THE_OFFER);
+        }
     }
 
     /**
-     * @param willing 시간이 넉넉했다면 공연 마감 전에 받겠다는 답이 왔을 제안. 늦어서 다시 줄을 선 사람은 여러 번 센다
-     * @param tooLate 그 가운데 답이 오기 전에 시간이 지난 것
+     * @param willing 시간이 넉넉했다면 공연 마감 전에 받겠다는 답이 왔을 제안의 수. 늦어서 다시 줄을 선 사람은 여러 번 센다
+     * @param tooLate 그 가운데 답이 오기 전에 끝난 것
+     * @param told 알림이 나간 제안의 번호
      */
-    record Outcome(RelaySnapshot after, int willing, int tooLate) {
+    record Outcome(RelaySnapshot after, int willing, int tooLate, Set<Long> told) {
     }
 
     private record Event(Instant at, int order, Runnable happen) {
@@ -181,21 +245,26 @@ final class Simulation {
     private final PriorityQueue<Event> events =
             new PriorityQueue<>(Comparator.comparing(Event::at).thenComparing(Event::order));
     private final long showNumber;
-    private final Crowd crowd;
+    private final People people;
+    private final Notices notices;
     private final Rules rules;
     private final int stallers;
     private final Store store;
     private final RelayEngine engine;
+    /** 사람마다 받은 제안의 수와 알림의 수. */
     private final int[] offers;
+    private final int[] heard;
     private final Instant[] firstJoined;
+    private final Set<Long> told = new HashSet<>();
+    private final Set<Long> willing = new HashSet<>();
     private Instant now;
-    private int willing;
-    private int tooLate;
+    private int scheduled;
 
-    private Simulation(long showNumber, Instant start, Crowd crowd, int stallers, House house, Rules rules) {
+    private Simulation(long showNumber, Instant start, People people, Notices notices, int stallers, House house, Rules rules) {
         this.showNumber = showNumber;
         now = start;
-        this.crowd = crowd;
+        this.people = people;
+        this.notices = notices;
         this.rules = rules;
         this.stallers = stallers;
         store = new Store(house.bookings());
@@ -207,12 +276,14 @@ final class Simulation {
                     }
                 };
         offers = new int[house.partySizes().size() + 1];
+        heard = new int[offers.length];
         firstJoined = new Instant[offers.length];
     }
 
     /** @param stallers 맨 앞에서 제안을 받을 때마다 마감 직전까지 끌다가 거절하는 사람의 수 */
-    static Outcome run(long showNumber, Cancelling cancelling, Crowd crowd, int stallers, House house, Rules rules) {
-        return new Simulation(showNumber, cancelling.start(), crowd, stallers, house, rules).run(cancelling, house);
+    static Outcome run(long showNumber, Cancelling cancelling, People people, Notices notices, int stallers, House house,
+            Rules rules) {
+        return new Simulation(showNumber, cancelling.start(), people, notices, stallers, house, rules).run(cancelling, house);
     }
 
     static int person(String userId) {
@@ -227,14 +298,13 @@ final class Simulation {
             Instant at = person <= house.waitingAtStart() ? cancelling.start()
                     : cancelling.start().plusMillis(random.nextLong(cancelling.length().toMillis() * 9 / 10));
             firstJoined[person] = at;
-            events.add(new Event(at, person, () -> engine.join(show, userId, partySize, "1", now)));
+            schedule(at, () -> engine.join(show, userId, partySize, "1", now));
         }
         for (int i = 0; i < house.cancelled().size(); i++) {
             // 처음 표의 배정 번호는 예매를 적은 차례다.
             long ticket = house.bookings().indexOf(house.cancelled().get(i)) + 1;
             String buyer = "buyer-" + house.cancelled().get(i).first();
-            events.add(new Event(CLOSE.minus(cancelling.beforeClose(random)), 1001 + i,
-                    () -> engine.cancel(show, ticket, buyer, now)));
+            schedule(CLOSE.minus(cancelling.beforeClose(random)), () -> engine.cancel(show, ticket, buyer, now));
         }
         while (true) {
             Instant deadline = store.nextDeadline().orElse(CLOSE);
@@ -252,7 +322,15 @@ final class Simulation {
                 break;
             }
         }
-        return new Outcome(store.snapshot(), willing, tooLate);
+        RelaySnapshot after = store.snapshot();
+        int inTime = (int) after.assignments().stream().filter(assignment -> willing.contains(assignment.id())
+                && assignment.status() == AssignmentStatus.CONFIRMED).count();
+        return new Outcome(after, willing.size(), willing.size() - inTime, told);
+    }
+
+    /** 같은 때의 일은 정해 둔 차례대로 일어난다. */
+    private void schedule(Instant at, Runnable happen) {
+        events.add(new Event(at, scheduled++, happen));
     }
 
     private boolean asTheServerDoes() {
@@ -279,35 +357,41 @@ final class Simulation {
         });
     }
 
-    /** 제안을 받은 사람이 언제 어떻게 답할지 정해 둔다. */
-    private void react(Assignment offer) {
-        int person = person(offer.userId());
-        Reaction reaction = person <= stallers ? new Reaction(true, false, offer.expiresAt().minusMillis(1))
-                : crowd.react(showNumber, person, offers[person]++, Duration.between(firstJoined[person], offer.offeredAt()),
-                        offer.offeredAt());
-        Instant answersAt = reaction.answersAt();
-        boolean wouldTakeIt = reaction.sees() && reaction.accepts() && answersAt.isBefore(CLOSE);
-        if (wouldTakeIt) {
-            willing++;
+    /** 알림이 나갈 때가 됐다. 이미 끝난 제안이거나 답할 시간이 얼마 남지 않았으면 보내지 않는다. */
+    private void tell(long offerId) {
+        Assignment untold = store.findAssignment(offerId).orElseThrow();
+        if (untold.status() != AssignmentStatus.OFFERED) {
+            return;
         }
-        if (reaction.sees() && answersAt.isBefore(offer.expiresAt())) {
-            events.add(new Event(answersAt, events.size(), () -> {
-                if (reaction.accepts()) {
-                    engine.accept(show, offer.id(), offer.userId(), now);
-                } else {
-                    engine.decline(show, offer.id(), offer.userId(), now);
-                }
-            }));
-        } else if (wouldTakeIt) {
-            tooLate++;
-            if (!answersAt.isAfter(CLOSE.minus(rules.window().min()))) {
-                events.add(new Event(answersAt, events.size(),
-                        () -> engine.join(show, offer.userId(), offer.seats().count(), "after-" + offer.id(), now)));
-            }
+        Instant expiresAt = rules.counting().told(untold, now);
+        if (now.plus(rules.window().leastToAnswer()).isAfter(expiresAt)) {
+            return;
+        }
+        Assignment offer = store.markTold(expiresAt.equals(untold.expiresAt()) ? untold : store.extend(untold, expiresAt), now);
+        told.add(offerId);
+        int person = person(offer.userId());
+        Reaction reaction = person <= stallers ? new Reaction(Answer.DECLINE, expiresAt.minusMillis(1))
+                : people.react(showNumber, person, heard[person]++, Duration.between(firstJoined[person], now), now);
+        if (reaction.takesItBy(CLOSE)) {
+            willing.add(offerId);
+        }
+        if (reaction.at().isBefore(expiresAt)) {
+            answer(offer, reaction);
+        } else if (reaction.takesItBy(CLOSE) && rules.window().expiresAt(reaction.at(), CLOSE).isPresent()) {
+            schedule(reaction.at(), () -> engine.join(show, offer.userId(), offer.seats().count(), "after-" + offerId, now));
         }
     }
 
-    /** 제안하면 받은 사람이 반응하는 메모리 저장소. */
+    private void answer(Assignment offer, Reaction reaction) {
+        switch (reaction.answer()) {
+            case ACCEPT -> schedule(reaction.at(), () -> engine.accept(show, offer.id(), offer.userId(), now));
+            case DECLINE -> schedule(reaction.at(), () -> engine.decline(show, offer.id(), offer.userId(), now));
+            case LEAVE -> schedule(reaction.at(), () -> engine.leave(show, offer.waitingId(), offer.userId(), now));
+            case NOTHING -> { }
+        }
+    }
+
+    /** 제안하면 알림이 나갈 때를 정해 두는 메모리 저장소. */
     private final class Store extends InMemoryRelayStore implements Floor {
 
         private Store(List<SeatBlock> bookings) {
@@ -316,15 +400,20 @@ final class Simulation {
 
         @Override
         public void offer(Waiting waiting, SeatBlock seats, Instant now, Instant expiresAt) {
-            super.offer(waiting, seats, now, expiresAt);
-            react(findOpenOffer(waiting.id()).orElseThrow());
+            super.offer(waiting, seats, now, rules.counting().untold(now, expiresAt));
+            Assignment offer = findOpenOffer(waiting.id()).orElseThrow();
+            if (!rules.counting().untoldKeepTheirPlace()) {
+                // 서버의 규칙은 알렸다고 적힌 사람만 줄에서 뺀다. 모두 빼는 방식은 제안하자마자 그렇게 적어 흉내 낸다.
+                markTold(offer, now);
+            }
+            int person = person(offer.userId());
+            notices.goesOut(showNumber, person, offers[person]++, now).ifPresent(at -> schedule(at, () -> tell(offer.id())));
         }
 
         @Override
-        public void release(Assignment assignment, AssignmentStatus endedAs, Instant now) {
-            super.release(assignment, endedAs, now);
-            rules.allocation().letsGoOf(now).filter(at -> at.isAfter(now))
-                    .ifPresent(at -> events.add(new Event(at, events.size(), () -> { })));
+        public Assignment release(Assignment assignment, AssignmentStatus endedAs, Instant now) {
+            rules.allocation().letsGoOf(now).filter(at -> at.isAfter(now)).ifPresent(at -> schedule(at, () -> { }));
+            return super.release(assignment, endedAs, now);
         }
 
         @Override
@@ -360,7 +449,7 @@ final class Simulation {
         }
     }
 
-    private static double gaussian(SplittableRandom random) {
+    static double gaussian(SplittableRandom random) {
         return Math.sqrt(-2 * Math.log(1 - random.nextDouble())) * Math.cos(2 * Math.PI * random.nextDouble());
     }
 }

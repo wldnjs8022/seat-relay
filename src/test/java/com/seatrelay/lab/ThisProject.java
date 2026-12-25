@@ -1,7 +1,7 @@
 package com.seatrelay.lab;
 
-import com.seatrelay.relay.OfferWindow;
 import com.seatrelay.relay.RelayException;
+import com.seatrelay.relay.Windows;
 import com.seatrelay.service.RelayProperties;
 import com.seatrelay.service.RelayService;
 import com.seatrelay.store.JdbcRelayStore;
@@ -18,7 +18,7 @@ final class ThisProject implements Contender {
 
     ThisProject(LabDatabase db, ShowLock lock) {
         service = new RelayService(new JdbcRelayStore(db.serviceJdbc), new ShowStore(db.serviceJdbc), lock,
-                new RelayProperties(new OfferWindow(WINDOW, WINDOW, 1), 2, Duration.ZERO), db.serviceTransactions);
+                new RelayProperties(Windows.fixed(WINDOW), 2, Duration.ZERO), db.serviceTransactions);
     }
 
     @Override

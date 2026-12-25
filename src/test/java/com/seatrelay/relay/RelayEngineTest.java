@@ -12,7 +12,8 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 
 /**
- * 규칙을 메모리 저장소와 손으로 돌리는 시각으로 확인한다. 좌석이 셋인 매진 공연이고, 답할 시간은 늘 5분이다.
+ * 규칙을 메모리 저장소와 손으로 돌리는 시각으로 확인한다. 좌석이 셋인 매진 공연이고, 답할 시간은 늘 5분이다. 따로 말하지 않으면 제안하자마자
+ * 알린다.
  */
 class RelayEngineTest {
 
@@ -20,12 +21,21 @@ class RelayEngineTest {
     private static final Duration WINDOW = Duration.ofMinutes(5);
 
     private final Show show = new Show(1, "겨울 공연", START.plus(Duration.ofHours(10)), 4);
-    private final InMemoryRelayStore store = new InMemoryRelayStore(show, 3, START.minus(Duration.ofDays(30)));
+    private final InMemoryRelayStore store = new InMemoryRelayStore(show, 3, START.minus(Duration.ofDays(30))) {
+        @Override
+        public void offer(Waiting waiting, SeatBlock seats, Instant now, Instant expiresAt) {
+            super.offer(waiting, seats, now, expiresAt);
+            if (!noticesAreStuck) {
+                markTold(findOpenOffer(waiting.id()).orElseThrow(), now);
+            }
+        }
+    };
     private final RelayEngine engine =
-            new RelayEngine(store, new OfferWindow(Duration.ofMinutes(1), WINDOW, 1), 2);
+            new RelayEngine(store, Windows.sharing(Duration.ofMinutes(1), WINDOW, 1), 2);
 
     private Instant now = START;
     private int requests;
+    private boolean noticesAreStuck;
 
     @Test
     void aCancelledSeatIsOfferedToTheHeadOfTheLineAtOnce() {
@@ -375,6 +385,9 @@ class RelayEngineTest {
         assertThat(openOffer(kim).expiresAt()).isEqualTo(now.plus(WINDOW));
         assertThat(store.findOpenOffer(lee.id())).isEmpty();
         assertThat(engine.expireOverdue(show, now, 100)).isZero();
+        // 전에 알린 마감은 지났으므로 다시 알려야 한다.
+        assertThat(openOffer(kim).notifiedAt()).isNull();
+        store.markTold(openOffer(kim), now);
         // 새로 받은 시간마저 넘기면 이번에는 만료다.
         tick(WINDOW);
         engine.expireOverdue(show, now, 100);
@@ -418,6 +431,87 @@ class RelayEngineTest {
         now = show.offersCloseAt().minusSeconds(30);
         engine.expireOverdue(show, now, 100);
         assertThat(status(lee)).isEqualTo(WaitingStatus.LAPSED);
+    }
+
+    @Test
+    void someoneWhoWasNeverToldKeepsTheirPlaceAndTheSeatMovesOn() {
+        noticesAreStuck = true;
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        Waiting park = join("park");
+        cancel(1);
+        tick(WINDOW);
+        engine.expireOverdue(show, now, 100);
+
+        assertThat(status(kim)).isEqualTo(WaitingStatus.WAITING);
+        assertThat(openOffer(lee).seats()).isEqualTo(seat(1));
+        // 다음 좌석은 여전히 맨 앞인 kim에게 간다.
+        cancel(2);
+        assertThat(openOffer(kim).seats()).isEqualTo(seat(2));
+        assertThat(status(park)).isEqualTo(WaitingStatus.WAITING);
+    }
+
+    /** 가장 짧은 답할 시간은 1분이다. 알림이 닿고 30초 만에 답하지 못했다고 빼지 않는다. */
+    @Test
+    void someoneWhoWasToldTooLateToAnswerKeepsTheirPlaceToo() {
+        noticesAreStuck = true;
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        store.markTold(openOffer(kim), now.plus(WINDOW).minusMillis(29_999));
+        tick(WINDOW);
+        engine.expireOverdue(show, now, 100);
+        assertThat(status(kim)).isEqualTo(WaitingStatus.WAITING);
+
+        store.markTold(openOffer(lee), now.plus(WINDOW).minusMillis(30_000));
+        tick(WINDOW);
+        engine.expireOverdue(show, now, 100);
+        assertThat(status(lee)).isEqualTo(WaitingStatus.LAPSED);
+    }
+
+    /** 끝내 알릴 수 없는 사람이 맨 앞에 있어도 좌석이 그 앞에서 끝없이 멈추지는 않는다. */
+    @Test
+    void theLastOfferEndsTheWaitingEvenIfNobodyWasTold() {
+        noticesAreStuck = true;
+        Waiting kim = join("kim");
+        cancel(1);
+        tick(WINDOW);
+        engine.expireOverdue(show, now, 100);
+        cancel(2);
+        tick(WINDOW);
+        engine.expireOverdue(show, now, 100);
+
+        assertThat(status(kim)).isEqualTo(WaitingStatus.LAPSED);
+    }
+
+    /** 만료하면 줄로 돌아올 사람이지만, 나가겠다고 했으면 나간다. */
+    @Test
+    void someoneWhoWasNeverToldCanStillLeaveAfterTheDeadline() {
+        noticesAreStuck = true;
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        tick(WINDOW);
+
+        assertThat(engine.leave(show, kim.id(), "kim", now).status()).isEqualTo(WaitingStatus.LEFT);
+        assertThat(openOffer(lee).seats()).isEqualTo(seat(1));
+    }
+
+    @Test
+    void someoneWhoWasNeverToldKeepsTheirPlaceWhenTheyJoinAgain() {
+        noticesAreStuck = true;
+        Waiting kim = join("kim");
+        Waiting lee = join("lee");
+        cancel(1);
+        tick(WINDOW);
+
+        Waiting again = engine.join(show, "kim", 1, "again", now);
+
+        assertThat(again.id()).isEqualTo(kim.id());
+        assertThat(again.status()).isEqualTo(WaitingStatus.WAITING);
+        assertThat(openOffer(lee).seats()).isEqualTo(seat(1));
+        assertThat(engine.join(show, "kim", 1, "again", now)).isEqualTo(again);
+        assertThat(store.snapshot().waitings()).hasSize(2);
     }
 
     @Test

@@ -7,6 +7,7 @@ import com.seatrelay.lab.Simulation.Allocation;
 import com.seatrelay.lab.Simulation.Cancelling;
 import com.seatrelay.lab.Simulation.Crowd;
 import com.seatrelay.lab.Simulation.House;
+import com.seatrelay.lab.Simulation.Notices;
 import com.seatrelay.lab.Simulation.Outcome;
 import com.seatrelay.lab.Simulation.Rules;
 import com.seatrelay.relay.Assignment;
@@ -15,6 +16,7 @@ import com.seatrelay.relay.OfferWindow;
 import com.seatrelay.relay.SeatBlock;
 import com.seatrelay.relay.Waiting;
 import com.seatrelay.relay.WaitingStatus;
+import com.seatrelay.relay.Windows;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,7 +48,23 @@ class OfferWindowLab {
     private static final int MAX_OFFERS = 2;
     private static final int NO_LIMIT = Integer.MAX_VALUE;
 
-    private record Policy(String name, OfferWindow window) {
+    record Policy(String name, OfferWindow window) {
+    }
+
+    /** 견주는 정책 스물다섯. 실험 6도 이것과 견준다. */
+    static List<Policy> policies() {
+        List<Policy> policies = new ArrayList<>();
+        for (int minutes : new int[] {5, 10, 15, 20, 30, 60, 120, 240}) {
+            policies.add(fixed(minutes));
+        }
+        for (int max : new int[] {30, 60, 120, 240, 480}) {
+            for (int rounds : new int[] {2, 3, 4}) {
+                policies.add(shrinking(2, max, rounds));
+            }
+        }
+        policies.add(shrinking(1, 480, 2));
+        policies.add(shrinking(3, 480, 2));
+        return policies;
     }
 
     /**
@@ -91,21 +109,9 @@ class OfferWindowLab {
                 new Crowd("보통인데 밤에도 보는 사람들 (중앙값 3분)", 3, 1.2, 0.25, 0.7, 0));
         List<Cancelling> cancellings = List.of(
                 new Cancelling("하루에 고르게", 0), new Cancelling("절반은 마감 직전", 0.5), new Cancelling("거의 다 마감 직전", 0.9));
-        List<Policy> policies = new ArrayList<>();
-        for (int minutes : new int[] {5, 10, 15, 20, 30, 60, 120, 240}) {
-            policies.add(fixed(minutes));
-        }
-        for (int max : new int[] {30, 60, 120, 240, 480}) {
-            for (int rounds : new int[] {2, 3, 4}) {
-                policies.add(shrinking(2, max, rounds));
-            }
-        }
-        policies.add(shrinking(1, 480, 2));
-        policies.add(shrinking(3, 480, 2));
-
         // 안쪽 스트림만 병렬로 만들면 flatMap이 차례로 돌린다. 경우를 다 펼친 뒤에 나란히 돌린다.
         List<Supplier<Row>> cases = cancellings.stream().flatMap(cancelling -> crowds.stream().flatMap(crowd ->
-                policies.stream().map(policy -> (Supplier<Row>) () -> new Row(cancelling, crowd, policy,
+                policies().stream().map(policy -> (Supplier<Row>) () -> new Row(cancelling, crowd, policy,
                         simulate(cancelling, crowd, 0, policy.window(), MAX_OFFERS))))).toList();
         List<Row> rows = cases.parallelStream().map(Supplier::get).toList();
 
@@ -157,19 +163,20 @@ class OfferWindowLab {
         Files.writeString(Path.of("docs/results/window-stall.csv"), csv);
     }
 
-    private static Policy fixed(int minutes) {
-        return new Policy("고정 " + minutes + "분", new OfferWindow(Duration.ofMinutes(1), Duration.ofMinutes(minutes), 1));
+    static Policy fixed(int minutes) {
+        return new Policy("고정 " + minutes + "분", Windows.sharing(Duration.ofMinutes(1), Duration.ofMinutes(minutes), 1));
     }
 
-    private static Policy shrinking(int min, int max, int rounds) {
+    static Policy shrinking(int min, int max, int rounds) {
         return new Policy("남은 시간의 1/" + rounds + " (" + min + "분~" + max + "분)",
-                new OfferWindow(Duration.ofMinutes(min), Duration.ofMinutes(max), rounds));
+                Windows.sharing(Duration.ofMinutes(min), Duration.ofMinutes(max), rounds));
     }
 
     private static Tally simulate(Cancelling cancelling, Crowd crowd, int stallers, OfferWindow window, int maxOffers) {
         Rules rules = new Rules(window, maxOffers, Allocation.OF_THE_SERVER);
         return LongStream.range(0, SHOWS)
-                .mapToObj(show -> tally(Simulation.run(show, cancelling, crowd, stallers, House.ofSingles(), rules), stallers))
+                .mapToObj(show -> Simulation.run(show, cancelling, crowd, Notices.AT_ONCE, stallers, House.ofSingles(), rules))
+                .map(outcome -> tally(outcome, stallers))
                 .reduce(Tally.NOTHING, Tally::plus);
     }
 

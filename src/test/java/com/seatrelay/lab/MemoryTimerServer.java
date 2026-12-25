@@ -97,7 +97,14 @@ class MemoryTimerServer {
             try {
                 ringing.set(offer.id());
                 relay.getObject().expireOverdue(offer.showId(), 1);
-                if (stillOpen(offer.id()).isEmpty()) {
+                Optional<Assignment> open = stillOpen(offer.id());
+                Instant now = Instant.now();
+                if (open.isEmpty()) {
+                    return;
+                }
+                if (now.isBefore(open.get().expiresAt())) {
+                    // 알림이 늦어서 마감이 미뤄졌다.
+                    setTimer(open.get(), now);
                     return;
                 }
             } catch (RuntimeException e) {

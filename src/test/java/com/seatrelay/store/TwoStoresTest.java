@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.seatrelay.TestcontainersConfiguration;
 import com.seatrelay.relay.Assignment;
+import com.seatrelay.relay.AssignmentStatus;
 import com.seatrelay.relay.InMemoryRelayStore;
 import com.seatrelay.relay.OfferWindow;
 import com.seatrelay.relay.RelayEngine;
@@ -13,6 +14,7 @@ import com.seatrelay.relay.RelaySnapshot;
 import com.seatrelay.relay.RelayStore;
 import com.seatrelay.relay.Show;
 import com.seatrelay.relay.Waiting;
+import com.seatrelay.relay.Windows;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -33,7 +35,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 같은 규칙을 메모리 저장소와 PostgreSQL 저장소 위에서 나란히 돌려 결과를 견준다. 무작위로 고른 같은 일을 같은 시각에 시키고, 한
- * 걸음마다 답이 같은지, 모든 행이 같은지, 약속 P1~P5와 P7이 맞는지 본다. 모두 혼자 온 판도 있고, 둘, 셋, 넷까지 섞인 판도 있다.
+ * 걸음마다 답이 같은지, 모든 행이 같은지, 약속을 지켰는지({@code RelayPromises.broken}) 본다. 모두 혼자 온 판도 있고, 둘, 셋, 넷까지 섞인 판도 있다.
  *
  * <p>시뮬레이션이 메모리 저장소로 낸 결론을 서버에 써도 되는 까닭이 이 테스트다.
  */
@@ -46,7 +48,7 @@ class TwoStoresTest {
     private static final int STEPS = 250;
     /** 처음 표는 DB의 진짜 시각에 팔린 것으로 적힌다. 가상 시각은 그보다 뒤여야 앞뒤가 맞는다. */
     private static final Instant START = Instant.parse("2100-01-01T10:00:00Z");
-    private static final OfferWindow WINDOW = new OfferWindow(Duration.ofMinutes(1), Duration.ofMinutes(5), 4);
+    private static final OfferWindow WINDOW = Windows.sharing(Duration.ofMinutes(1), Duration.ofMinutes(5), 4);
 
     @Autowired
     JdbcClient jdbc;
@@ -62,7 +64,7 @@ class TwoStoresTest {
      * 넣지 않았다.
      */
     @ParameterizedTest
-    @ValueSource(longs = {1, 2, 3, 4, 5, 7, 8, 11, 13, 38, 46, 79})
+    @ValueSource(longs = {1, 3, 4, 5, 7, 8, 11, 13, 18, 38, 39, 46})
     @Execution(ExecutionMode.CONCURRENT)
     void bothStoresGiveTheSameAnswersToTheSameRequests(long seed) {
         // 한 트랜잭션에서 돌리고 되돌린다. 여기서 보는 것은 규칙과 SQL이지 커밋이나 잠금이 아니다.
@@ -116,13 +118,31 @@ class TwoStoresTest {
 
             memory.last = memoryStore.snapshot();
             db.last = read(db.last.show().id());
+            tellSome(random, memoryStore, memory, db, now);
             assertThat(plain(db.last)).as("seed %d step %d", seed, step).isEqualTo(plain(memory.last));
-            assertThat(RelayPromises.broken(db.last, WINDOW.min())).as("seed %d step %d", seed, step).isEmpty();
+            assertThat(RelayPromises.broken(db.last, WINDOW.min(), 2)).as("seed %d step %d", seed, step).isEmpty();
         }
         assertThat(memory.last.assignments()).as("the run was too quiet to prove anything").hasSizeGreaterThan(sold + 20);
         assertThat(memory.last.assignments().stream().skip(sold).mapToInt(offer -> offer.seats().count()).max().orElseThrow())
                 .as("the largest party that got an offer").isEqualTo(Math.min(largestParty, seatsPerRow));
         assertThat(extended[0]).as("nothing was found late enough to get its time back").isPositive();
+    }
+
+    /**
+     * 아직 알리지 못한 제안의 셋 가운데 하나에 알렸다고 적는다. 그래서 곧바로 알린 제안도, 마감이 다 돼서야 알린 제안도, 끝내 알리지 못한 제안도 나온다.
+     * 서버에서는 NoticeStore가 DB의 시계로 적지만 여기서는 가상 시각으로 적는다.
+     */
+    private void tellSome(Random random, InMemoryRelayStore memoryStore, Side memory, Side db, Instant now) {
+        for (int i = 0; i < memory.last.assignments().size(); i++) {
+            Assignment offer = memory.last.assignments().get(i);
+            if (offer.status() == AssignmentStatus.OFFERED && offer.notifiedAt() == null && random.nextInt(3) == 0) {
+                memoryStore.markTold(offer, now);
+                jdbc.sql("UPDATE assignments SET notified_at = :now WHERE id = :id")
+                        .param("now", JdbcRelayStore.utc(now)).param("id", db.last.assignments().get(i).id()).update();
+            }
+        }
+        memory.last = memoryStore.snapshot();
+        db.last = read(db.last.show().id());
     }
 
     private static Instant max(Instant one, Instant other) {
@@ -180,7 +200,7 @@ class TwoStoresTest {
                         + (a.waitingId() == null
                                 ? "first buyer"
                                 : waitings.indexOf(a.waitingId()) + " " + a.userId() + " " + a.offeredAt() + " "
-                                        + a.expiresAt() + " " + a.confirmedAt())
+                                        + a.expiresAt() + " " + a.notifiedAt() + " " + a.confirmedAt())
                         + " " + a.endedAt()).toList());
     }
 

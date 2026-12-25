@@ -52,12 +52,23 @@ relay:
   # 응답 헤더 X-Served-By에 적힌다. 컨테이너에서는 호스트 이름(app-1, app-2)이다.
   server-name: ${HOSTNAME:local}
   # 한 사람에게 답할 시간. 공연 마감까지 남은 시간을 rounds명이 나눠 갖는다고 보고 한 사람 몫을 주되, min보다 짧거나 max보다 길게 주지
-  # 않는다. min도 남지 않았으면 제안하지 않는다. 이 값을 고른 까닭은 docs/adr/0002-offer-window.md에 있다.
+  # 않는다. min도 남지 않았으면 제안하지 않는다. night에는 시간이 흐르지 않는 것으로 친다. from과 until이 같으면 밤이 없다. 이 값을 고른
+  # 까닭은 docs/adr/0002-offer-window.md와 0004-count-from-notice.md에 있다.
   offer-window:
     min: 2m
-    max: 8h
+    max: 1h
     rounds: 2
+    night:
+      from: "00:00"
+      until: "08:00"
+      zone: Asia/Seoul
+    # 시간은 알린 때부터 센다. 알림이 늦으면 마감을 새로 정하되, 제안하고 이만큼이 지나면 알리지 못했어도 센다.
+    notice-grace: 5m
   # 한 번 줄을 서서 받을 수 있는 제안의 수. 마지막 제안을 거절하면 줄에서 빠진다.
   max-offers: 2
   # 마감이 지난 제안을 찾아 도는 간격. 앞 차례가 끝나고 이만큼 쉰 뒤 다시 돈다. 5초보다 길면 뜨지 않는다.
   sweep-interval: 500ms
+  # 알림을 맡길 통신사. 이 값은 docker compose up -d carrier 로 띄운 가짜 통신사다.
+  carrier-url: http://localhost:8092
+  # 알릴 제안을 찾아 도는 간격.
+  notice-interval: 500ms

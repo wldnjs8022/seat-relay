@@ -20,10 +20,10 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
  *
  * <p>죽일 때는 연결 풀 없이 쓴다. 풀은 끊긴 연결을 돌려받아 뒷정리하려 드는데, 죽은 프로세스에는 풀도 없다.
  */
-final class CuttingDataSource extends DelegatingDataSource {
+public final class CuttingDataSource extends DelegatingDataSource {
 
     /** 프로세스가 사라졌다. 예외로 잡아 처리하는 코드가 없도록 Error로 둔다. */
-    static final class Crash extends Error {
+    public static final class Crash extends Error {
         private Crash(int sent) {
             super("died after " + sent + " round trips", null, false, false);
         }
@@ -35,12 +35,12 @@ final class CuttingDataSource extends DelegatingDataSource {
     private Duration freeze;
     private boolean dead;
 
-    CuttingDataSource(DataSource target) {
+    public CuttingDataSource(DataSource target) {
         super(target);
     }
 
     /** 지금부터 {@code n}개를 보낸 뒤, 다음 것을 보내기 전에 죽는다. */
-    void dieAfter(int n) {
+    public void dieAfter(int n) {
         sent = 0;
         dead = false;
         dieAfter = n;

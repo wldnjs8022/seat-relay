@@ -3,6 +3,7 @@ package com.seatrelay.service;
 import com.seatrelay.store.ShowStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -31,6 +32,15 @@ public class OfferSweeper {
 
     @Scheduled(fixedDelayString = "${relay.sweep-interval}")
     public void sweep() {
+        try {
+            sweepAllShows();
+        } catch (DataAccessResourceFailureException e) {
+            // DB에 닿지 못하는 동안에는 1초에 한 번쯤 여기로 온다. 까닭 한 줄만 남긴다.
+            log.warn("Could not look for overdue offers; trying again soon: {}", e.getMostSpecificCause().toString());
+        }
+    }
+
+    private void sweepAllShows() {
         boolean more;
         do {
             more = false;

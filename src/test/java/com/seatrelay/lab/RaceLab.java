@@ -13,7 +13,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -350,23 +349,23 @@ class RaceLab {
                     .query(Long.class).single();
         }
 
-        /** 1번 좌석을 {@code first}에게 제안한다. 답할 시간이 흐르기 시작하므로 나머지를 다 차린 뒤에 부른다. */
-        private static Stage offered(JdbcClient jdbc, long showId, long ticketId, long first, Duration window) {
-            record Offer(long id, OffsetDateTime offeredAt, OffsetDateTime expiresAt) {
-            }
+        /**
+         * 1번 좌석을 {@code first}에게 제안하고 알린 지 10분이 됐다. 마감까지 {@code left}가 남았으므로 나머지를 다 차린 뒤에 부른다. 알리지
+         * 못했거나 방금 알린 제안을 두면 안 된다. 그런 사람은 시간이 지나도 줄을 떠나지 않아서, 뒷사람이 받는 것이 옳은데도 건너뛴 것으로 세게 된다.
+         */
+        private static Stage offered(JdbcClient jdbc, long showId, long ticketId, long first, Duration left) {
             long sent = System.nanoTime();
-            Offer offer = jdbc.sql("""
+            long offerId = jdbc.sql("""
                             INSERT INTO assignments (show_id, first_position, seat_count, waiting_id, user_id, status,
-                                                     offered_at, expires_at)
-                            SELECT :showId, 1, 1, :waitingId, 'first', 'OFFERED', now, now + :window * interval '1 ms'
+                                                     offered_at, notified_at, expires_at)
+                            SELECT :showId, 1, 1, :waitingId, 'first', 'OFFERED', now - interval '10 minutes',
+                                   now - interval '10 minutes', now + :left * interval '1 ms'
                             FROM (SELECT clock_timestamp() AS now) t
-                            RETURNING id, offered_at, expires_at
+                            RETURNING id
                             """)
-                    .param("showId", showId).param("waitingId", first).param("window", window.toMillis())
-                    .query(Offer.class).single();
-            long deadline = (sent + System.nanoTime()) / 2
-                    + Duration.between(offer.offeredAt(), offer.expiresAt()).toNanos();
-            return new Stage(showId, ticketId, offer.id(), deadline);
+                    .param("showId", showId).param("waitingId", first).param("left", left.toMillis())
+                    .query(Long.class).single();
+            return new Stage(showId, ticketId, offerId, (sent + System.nanoTime()) / 2 + left.toNanos());
         }
     }
 
@@ -477,7 +476,7 @@ class RaceLab {
     /** 검사기는 이미 제안을 쥔 사람에게 하나 더 준 것도 P4로 알려 준다. 그것은 앞사람을 건너뛴 것이 아니므로 세지 않는다. */
     private static int skipping(LabDatabase db, List<Long> showIds) {
         return (int) showIds.stream()
-                .flatMap(showId -> RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), Duration.ZERO).stream())
+                .flatMap(showId -> RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), Duration.ZERO, 2).stream())
                 .filter(broken -> broken.startsWith("P4") && broken.contains(" past waiting ")).count();
     }
 

@@ -46,16 +46,16 @@ public interface RelayStore {
     /** 제안을 만든다. 묶음의 좌석마다 주인이 생기고, 대기는 OFFERED가 되고 받은 제안의 수가 하나 는다. */
     void offer(Waiting waiting, SeatBlock seats, Instant now, Instant expiresAt);
 
-    /** 열린 제안의 마감을 미룬다. 마감이 바뀐 제안을 돌려준다. */
+    /** 열린 제안의 마감을 미룬다. 전에 알렸더라도 새 마감은 아직 알리지 못한 것이다. 마감이 바뀐 제안을 돌려준다. */
     Assignment extend(Assignment offer, Instant expiresAt);
 
     /** 제안을 확정한다. 대기는 SEATED로 끝난다. */
     void confirm(Assignment offer, Instant now);
 
-    /** 배정을 끝내고 묶음의 좌석을 모두 비운다. */
-    void release(Assignment assignment, AssignmentStatus endedAs, Instant now);
+    /** 배정을 끝내고 묶음의 좌석을 모두 비운다. 끝난 배정을 돌려준다. */
+    Assignment release(Assignment assignment, AssignmentStatus endedAs, Instant now);
 
-    /** 제안을 거절한 사람을 원래 순번으로 돌려보낸다. */
+    /** 제안이 끝난 사람을 원래 순번으로 돌려보낸다. */
     void returnToLine(long waitingId);
 
     /** {@code from}이던 대기를 줄에서 뺀다. */

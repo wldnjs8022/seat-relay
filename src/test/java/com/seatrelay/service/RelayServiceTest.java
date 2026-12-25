@@ -20,6 +20,7 @@ import com.seatrelay.store.BoardReader.Person;
 import com.seatrelay.store.BoardReader.SeatState;
 import com.seatrelay.store.JdbcRelayStore;
 import com.seatrelay.store.JdbcSnapshots;
+import com.seatrelay.store.NoticeStore;
 import com.seatrelay.store.ShowLock;
 import com.seatrelay.store.ShowStore;
 import com.zaxxer.hikari.HikariDataSource;
@@ -98,6 +99,7 @@ class RelayServiceTest {
 
         cancelFirstBuyer(0);
         Assignment toKim = store.findOpenOffer(kim.id()).orElseThrow();
+        tell(toKim);
         // kim은 답하지 않는다. 스위퍼가 알아서 lee에게 넘긴다.
         await().atMost(PATIENCE).until(() -> store.findOpenOffer(lee.id()).isPresent());
         relay.decline(store.findOpenOffer(lee.id()).orElseThrow().id(), "lee");
@@ -265,6 +267,24 @@ class RelayServiceTest {
         assertThat(RelayService.PATIENCE.plus(lockWait).plus(connectionWait.multipliedBy(3)))
                 .isLessThan(written("proxy.conf", "proxy_read_timeout (\\w+);"));
         assertThat(RelayService.JOIN_PATIENCE).isEqualTo(RelayService.PATIENCE.plus(lockWait));
+
+        Duration noticeInterval = written("src/main/resources/application.yml", "notice-interval: (\\w+)");
+        // 마감을 미루는 일은 공연을 잠그지 않는다. 집을 때 마감이 이만큼은 남아 있었으므로, 연결을 기다려 미루는 것까지 마감 전에 끝난다.
+        Duration min = written("src/main/resources/application.yml", "min: (\\w+)");
+        assertThat(min.dividedBy(2)).isGreaterThan(connectionWait.plus(longestTransaction));
+        // 보내고 적기 전에 죽은 서버의 알림은 이만큼 뒤에 다시 간다. 그만큼 늦은 것으로는 마감을 미루지 않아야(OfferWindow.whenTold) 번호가 같다.
+        assertThat(min.dividedBy(4)).isGreaterThan(NoticeStore.LEASE.plus(noticeInterval).plus(connectionWait));
+        // 보내는 동안에는 아무도 다시 집지 않는다. 주소를 찾는 것과, 답을 적으려고 연결을 기다리는 것까지 넣어도 그렇다.
+        Duration longestSend = Carrier.CONNECTS_WITHIN.plus(Carrier.PATIENCE);
+        assertThat(NoticeStore.LEASE).isGreaterThan(longestSend.plus(connectionWait.multipliedBy(2)));
+        // DB 연결을 기다리지만 않으면, 집었던 서버가 양보하는 동안 다른 서버가 한 번은 찾으러 온다.
+        assertThat(NoticeStore.YIELDS).isGreaterThan(noticeInterval);
+        // 약속 P8의 10초. 알림을 집자마자 서버가 죽었다. 다른 서버가 다시 집어 보낸다.
+        assertThat(NoticeStore.LEASE.plus(noticeInterval).plus(connectionWait).plus(longestSend))
+                .isLessThan(Duration.ofSeconds(10));
+        // docker는 끄라고 한 뒤 10초를 기다렸다가 죽인다. 그 안에 보내던 알림의 답을 적고, 하던 요청을 마저 한다.
+        assertThat(NoticeSender.FAREWELL.plus(RelayService.PATIENCE).plus(lockWait).plus(connectionWait.multipliedBy(3)))
+                .isLessThan(Duration.ofSeconds(10));
     }
 
     /** 공연이 막혀 있는 동안 온 요청은 문과 잠금을 차례로 기다린다. nginx가 기다리는 6초를 넘기면 멀쩡한 서버가 통째로 빠진다. */
@@ -343,6 +363,8 @@ class RelayServiceTest {
         Assignment ticket = JdbcSnapshots.read(jdbc, otherShow).assignments().getFirst();
         relay.cancel(ticket.id(), ticket.userId());
         Instant deadline = store.findOpenOffer(fine.id()).orElseThrow().expiresAt();
+        tell(store.findOpenOffer(stuck.id()).orElseThrow());
+        tell(store.findOpenOffer(fine.id()).orElseThrow());
 
         inOneTransaction(() -> {
             lock.exclusive(showId);
@@ -500,11 +522,17 @@ class RelayServiceTest {
                         """).param("id", showId).update();
         jdbc.sql("""
                         INSERT INTO assignments (show_id, first_position, seat_count, waiting_id, user_id, status, offered_at,
-                                                 expires_at)
-                        SELECT s.show_id, s.position, 1, w.id, w.user_id, 'OFFERED', w.joined_at, now() - :ago::interval
+                                                 expires_at, notified_at)
+                        SELECT s.show_id, s.position, 1, w.id, w.user_id, 'OFFERED', w.joined_at,
+                               now() - :ago::interval, w.joined_at
                         FROM seats s JOIN waitings w ON w.show_id = s.show_id AND w.user_id = 'late-' || s.label
                         WHERE s.show_id = :id
                         """).param("id", showId).param("ago", ago).update();
+    }
+
+    /** 통신사가 받아 두었다. 진짜 알림도 곧 나가지만, 이 컴퓨터가 바쁘면 1초 안에 못 갈 수도 있다. 그러면 답하지 않은 사람이 줄에 남는다. */
+    private void tell(Assignment offer) {
+        jdbc.sql("UPDATE assignments SET notified_at = offered_at WHERE id = :id").param("id", offer.id()).update();
     }
 
     private Instant lastExpired(long showId) {
@@ -578,6 +606,6 @@ class RelayServiceTest {
     }
 
     private void assertPromisesKept() {
-        assertThat(RelayPromises.broken(snapshot(), Duration.ofSeconds(1))).isEmpty();
+        assertThat(RelayPromises.broken(snapshot(), Duration.ofSeconds(1), 2)).isEmpty();
     }
 }

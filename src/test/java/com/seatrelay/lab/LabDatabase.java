@@ -18,7 +18,7 @@ final class LabDatabase implements AutoCloseable {
 
     /** 로그 줄마다 데이터베이스 이름을 적게 해서, 함께 도는 실험끼리 섞이지 않게 센다. 그다음은 트랜잭션 번호다. 아직 아무것도 쓰지 않았으면 0이다. */
     private static final PostgreSQLContainer SERVER = new PostgreSQLContainer(TestcontainersConfiguration.POSTGRES_IMAGE)
-            .withCommand("postgres", "-c", "log_line_prefix=%d %x ", "-c", "max_connections=200");
+            .withCommand("postgres", "-c", "log_line_prefix=%d %x ", "-c", "max_connections=300");
 
     static {
         // 생성자에서 켜면 나란히 시작한 실험 둘이 저마다 컨테이너를 켜려 든다.

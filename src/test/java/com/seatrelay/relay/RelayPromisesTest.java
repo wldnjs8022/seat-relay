@@ -2,12 +2,15 @@ package com.seatrelay.relay;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.seatrelay.relay.RelayPromises.Delivered;
 import com.seatrelay.relay.RelaySnapshot.Seat;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.NavigableMap;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
@@ -21,12 +24,12 @@ class RelayPromisesTest {
 
     private static final Instant START = Instant.parse("2026-12-23T10:00:00Z");
     private static final Duration MIN = Duration.ofMinutes(1);
-    private static final OfferWindow WINDOW = new OfferWindow(MIN, Duration.ofMinutes(5), 1);
+    private static final OfferWindow WINDOW = Windows.sharing(MIN, Duration.ofMinutes(5), 1);
     private static final Show SHOW = new Show(1, "겨울 공연", START.plus(Duration.ofHours(10)), 4);
 
     @Test
     void aNormalHistoryIsClean() {
-        assertThat(RelayPromises.broken(play(sound()), MIN)).isEmpty();
+        assertThat(RelayPromises.broken(play(sound()), MIN, 2)).isEmpty();
     }
 
     /** 거절하고 줄로 돌아온 사람, 마지막 제안까지 거절하고 나간 사람, 마감이 가까워 제안하지 않은 좌석은 약속을 어긴 것이 아니다. */
@@ -49,9 +52,9 @@ class RelayPromisesTest {
 
         assertThat(store.findEmptySeats(SHOW.id())).containsOnlyKeys(1, 3);
         assertThat(store.findLive(SHOW.id(), "d")).get().extracting(Waiting::status).isEqualTo(WaitingStatus.WAITING);
-        assertThat(RelayPromises.broken(store.snapshot(), MIN)).isEmpty();
+        assertThat(RelayPromises.broken(store.snapshot(), MIN, 2)).isEmpty();
         // 답할 시간의 최솟값이 1ms만 짧았어도 마지막 좌석은 d에게 제안해야 했다.
-        assertThat(RelayPromises.broken(store.snapshot(), MIN.minusMillis(1))).singleElement().asString()
+        assertThat(RelayPromises.broken(store.snapshot(), MIN.minusMillis(1), 2)).singleElement().asString()
                 .startsWith("P5 seat 1 ");
     }
 
@@ -71,7 +74,8 @@ class RelayPromisesTest {
         // 좌석을 비운 때와 제안한 때를 따로 적어도 잡는다. 실험 1에서 견주는 방법들이 그렇게 적는다.
         assertBreaks("P4 offer 4 of seat 1 went to waiting 2 past waiting 1 ", changing(skipped, 4, offer ->
                 new Assignment(offer.id(), offer.showId(), offer.seats(), offer.waitingId(), offer.userId(), offer.status(),
-                        offer.offeredAt().plusMillis(1), offer.expiresAt(), offer.confirmedAt(), offer.endedAt())));
+                        offer.offeredAt().plusMillis(1), offer.expiresAt(), offer.notifiedAt(), offer.confirmedAt(),
+                        offer.endedAt())));
     }
 
     /** 두 자리가 한꺼번에 났다. 첫 제안은 맞게 갔고, 두 번째는 셋이 온 일행 뒤에 선 b를 지나 c에게 갔다. */
@@ -87,7 +91,7 @@ class RelayPromisesTest {
 
         assertBreaks("P4 offer 6 of seat 12 went to waiting 4 past waiting 3 ", changing(store.snapshot(), 6, offer ->
                 new Assignment(offer.id(), offer.showId(), offer.seats(), 4L, "c", offer.status(), offer.offeredAt(),
-                        offer.expiresAt(), null, null)));
+                        offer.expiresAt(), null, null, null)));
     }
 
     /** 거절한 좌석을 같은 사람에게 다시 준다. */
@@ -143,7 +147,7 @@ class RelayPromisesTest {
     void anOverlapThatIsAlreadyOverStillBreaksP1() {
         // 끝난 배정의 끝을 늦춰, 다음 사람이 받은 뒤에도 쥐고 있었던 것으로 만든다. 지금은 살아 있는 배정이 하나뿐이다.
         assertBreaks("P1", changing(1, first -> new Assignment(first.id(), first.showId(), first.seats(), null,
-                first.userId(), first.status(), null, null, first.confirmedAt(), first.endedAt().plusSeconds(1))));
+                first.userId(), first.status(), null, null, null, first.confirmedAt(), first.endedAt().plusSeconds(1))));
     }
 
     /** 3번 좌석은 팔린 그대로이고 2번 좌석은 끝내 비었다. 빈 때를 틀리게 적으면 먼저 갖춰진 묶음을 잘못 고른다. */
@@ -181,15 +185,146 @@ class RelayPromisesTest {
     void anOfferThatEndedTwiceBreaksP2() {
         // 수락한 제안을 만료가 덮어썼다. 대기는 SEATED인데 배정은 EXPIRED다.
         assertBreaks("P2 waiting 1 ", changing(4, offer -> new Assignment(offer.id(), offer.showId(), offer.seats(),
-                offer.waitingId(), offer.userId(), AssignmentStatus.EXPIRED, offer.offeredAt(), offer.expiresAt(), null,
-                offer.expiresAt())));
+                offer.waitingId(), offer.userId(), AssignmentStatus.EXPIRED, offer.offeredAt(), offer.expiresAt(),
+                offer.notifiedAt(), null, offer.expiresAt())));
         // 수락이 두 번 적혔다. 대기는 처음 수락한 때 끝났는데 배정에는 1초 뒤가 남았다. 만료가 두 번 적혀도 그렇다.
         assertBreaks("P2 waiting 1 ", changing(4, offer -> new Assignment(offer.id(), offer.showId(), offer.seats(),
                 offer.waitingId(), offer.userId(), offer.status(), offer.offeredAt(), offer.expiresAt(),
-                offer.confirmedAt().plusSeconds(1), null)));
+                offer.notifiedAt(), offer.confirmedAt().plusSeconds(1), null)));
         assertBreaks("P2 waiting 3 ", changing(6, offer -> new Assignment(offer.id(), offer.showId(), offer.seats(),
-                offer.waitingId(), offer.userId(), offer.status(), offer.offeredAt(), offer.expiresAt(), null,
-                offer.endedAt().plusSeconds(1))));
+                offer.waitingId(), offer.userId(), offer.status(), offer.offeredAt(), offer.expiresAt(),
+                offer.notifiedAt(), null, offer.endedAt().plusSeconds(1))));
+    }
+
+    /** a에게는 끝내 알리지 못했다. a는 제 순번으로 돌아가 다음 좌석을 받는다. */
+    @Test
+    void someoneWhoWasNeverToldAndKeptTheirPlaceIsClean() {
+        assertThat(RelayPromises.broken(playUntold(sound()), MIN, 2)).isEmpty();
+    }
+
+    @Test
+    void droppingSomeoneWhoWasNeverToldBreaksP10() {
+        InMemoryRelayStore store = new InMemoryRelayStore(SHOW, 3, START) {
+            @Override
+            public void returnToLine(long waitingId) {
+                leaveLine(waitingId, WaitingStatus.OFFERED, WaitingStatus.LAPSED,
+                        snapshot().assignments().getLast().endedAt());
+            }
+        };
+
+        assertBreaks("P10 waiting 1 is LAPSED ", playUntold(store));
+    }
+
+    /** 알린 사람은 답하지 않으면 줄에서 빠져야 한다. 기록에서 알린 때만 채워 넣는다. */
+    @Test
+    void keepingSomeoneWhoWasToldAndSaidNothingBreaksP2() {
+        assertBreaks("P2 waiting 1 ", changing(playUntold(sound()), 4, offer -> new Assignment(offer.id(), offer.showId(),
+                offer.seats(), offer.waitingId(), offer.userId(), offer.status(), offer.offeredAt(), offer.expiresAt(),
+                offer.offeredAt(), null, offer.endedAt())));
+    }
+
+    /** d에게 한 제안(7번 배정)이 답도 알림도 없이 열려 있다. 답했거나, 알렸거나, 끝난 제안은 언제 그랬는지를 본다. */
+    @Test
+    void anOfferThatStaysUntoldBreaksP8() {
+        RelaySnapshot untold = changing(play(sound()), 7, offer -> toldAt(offer, null));
+        Instant offeredAt = untold.assignments().getLast().offeredAt();
+        Duration patience = Duration.ofSeconds(10);
+
+        assertThat(RelayPromises.untold(untold, offeredAt.plus(patience), patience)).isEmpty();
+        assertThat(RelayPromises.untold(untold, offeredAt.plus(patience).plusMillis(1), patience)).singleElement().asString()
+                .startsWith("P8 offer 7 to d ");
+        // 늦게 알린 것도 늦은 것이다.
+        assertThat(RelayPromises.untold(changing(untold, 7, offer -> toldAt(offer, offeredAt.plusSeconds(11))),
+                offeredAt.plusSeconds(20), patience)).hasSize(1);
+        assertThat(RelayPromises.untold(changing(untold, 7, offer -> toldAt(offer, offeredAt.plusSeconds(9))),
+                offeredAt.plusSeconds(20), patience)).isEmpty();
+    }
+
+    @Test
+    void anOfferThatWasAnsweredBeforeAnyoneToldItIsClean() {
+        // b의 제안(5번)은 1분 만에 거절했다. 그보다 짧게 참으면 그 1분도 늦은 것이다.
+        RelaySnapshot untold = changing(play(sound()), 5, offer -> toldAt(offer, null));
+        Instant muchLater = SHOW.offersCloseAt();
+
+        assertThat(RelayPromises.untold(untold, muchLater, Duration.ofMinutes(1))).isEmpty();
+        assertThat(RelayPromises.untold(untold, muchLater, Duration.ofSeconds(59))).singleElement().asString()
+                .startsWith("P8 offer 5 to b ");
+    }
+
+    /** 통신사가 가진 것이 기록과 맞는다. */
+    @Test
+    void trueNoticesAreClean() {
+        RelaySnapshot sound = play(sound());
+        assertThat(RelayPromises.misdelivered(sound, delivered(sound))).isEmpty();
+
+        // 알림이 늦어 마감을 미뤘으면 옛 마감을 적은 알림과 새 마감을 적은 알림이 둘 다 가 있다.
+        Delivered early = delivered(sound).getLast();
+        List<Delivered> twice = new ArrayList<>(delivered(sound));
+        twice.add(new Delivered(early.offerId(), early.to(), early.seats(), early.until().minusSeconds(60)));
+        assertThat(RelayPromises.misdelivered(sound, twice)).isEmpty();
+    }
+
+    /** 보내지도 않고 알렸다고 적었다. 옛 마감으로 알려 놓고 새 마감을 알렸다고 적은 것도 그렇다. */
+    @Test
+    void writingDownANoticeThatNeverArrivedBreaksP8() {
+        RelaySnapshot sound = play(sound());
+        List<Delivered> delivered = delivered(sound);
+
+        assertMisdelivered("P8 offer 7 to d ", sound, delivered.subList(0, delivered.size() - 1));
+        assertMisdelivered("P8 offer 7 to d ", changing(sound, 7, offer -> withDeadline(offer, offer.expiresAt().plusSeconds(1))),
+                delivered);
+    }
+
+    /** 롤백한 제안을 알렸거나, 다른 사람이나 다른 좌석을 적었거나, 알림에 적힌 때보다 먼저 마감한다. */
+    @Test
+    void aNoticeThatIsNotTrueBreaksP9() {
+        RelaySnapshot sound = play(sound());
+        Delivered toD = delivered(sound).getLast();
+        for (Delivered wrong : List.of(new Delivered(8, "d", toD.seats(), toD.until()),
+                new Delivered(1, "buyer-1", Set.of(1), START),
+                new Delivered(7, "c", toD.seats(), toD.until()), new Delivered(7, "d", Set.of(1), toD.until()),
+                new Delivered(7, "d", toD.seats(), toD.until().plusMillis(1)))) {
+            List<Delivered> delivered = new ArrayList<>(delivered(sound));
+            delivered.add(wrong);
+            assertMisdelivered("P9 ", sound, delivered);
+        }
+    }
+
+    /** 알리지 못해 돌아온 사람도 줄에 선 사람이다. */
+    @Test
+    void passingSomeoneWhoWasNeverToldBreaksP4() {
+        InMemoryRelayStore store = new InMemoryRelayStore(SHOW, 3, START) {
+            @Override
+            public List<Candidate> findInLine(long showId, int maxParty, long after, int limit) {
+                return super.findInLine(showId, maxParty, after, 10).stream()
+                        .filter(next -> next.waiting().offers() == 0).limit(limit).toList();
+            }
+        };
+
+        assertBreaks("P4 offer 6 of seat 2 went to waiting 3 past waiting 1 ", playUntold(store));
+    }
+
+    /** 제안은 두 번까지다. 규칙은 세 번까지 주었다. */
+    @Test
+    void offeringMoreThanTheLimitBreaksP2() {
+        InMemoryRelayStore store = sound();
+        RelayEngine engine = new RelayEngine(store, WINDOW, 3);
+        engine.join(SHOW, "a", 1, "1", START.plusSeconds(1));
+        for (int seat = 1; seat <= 2; seat++) {
+            engine.cancel(SHOW, seat, "buyer-" + seat, START.plusSeconds(2 * seat));
+            answer(engine, store, 1, START.plusSeconds(2 * seat + 1), false);
+        }
+        assertBreaks("P2 waiting 1 is WAITING ", store.snapshot());
+
+        engine.cancel(SHOW, 3, "buyer-3", START.plusSeconds(6));
+        assertBreaks("P2 waiting 1 counts 3 offers and got 3, of at most 2", store.snapshot());
+    }
+
+    @Test
+    void anOfferUnderSomeoneElsesNameBreaksP2() {
+        assertBreaks("P2 offer 7 was made to c, but waiting 4 is of d", changing(play(sound()), 7, offer ->
+                new Assignment(offer.id(), offer.showId(), offer.seats(), offer.waitingId(), "c", offer.status(),
+                        offer.offeredAt(), offer.expiresAt(), offer.notifiedAt(), offer.confirmedAt(), offer.endedAt())));
     }
 
     /** 받은 사람이 그때 줄에 없었다. 앞사람을 건너뛰었는지만 보면 놓친다. */
@@ -215,7 +350,7 @@ class RelayPromisesTest {
         Instant deadline = store.findOpenOffer(1).orElseThrow().expiresAt();
         Duration patience = Duration.ofSeconds(1);
 
-        assertThat(RelayPromises.broken(store.snapshot(), MIN)).isEmpty();
+        assertThat(RelayPromises.broken(store.snapshot(), MIN, 2)).isEmpty();
         assertThat(RelayPromises.late(store.snapshot(), deadline.plus(patience), patience)).isEmpty();
         assertThat(RelayPromises.late(store.snapshot(), deadline.plus(patience).plusMillis(1), patience))
                 .singleElement().asString().startsWith("P6");
@@ -244,7 +379,7 @@ class RelayPromisesTest {
 
     @Test
     void aNormalHistoryWithPartiesIsClean() {
-        assertThat(RelayPromises.broken(playWithParties(rows()), MIN)).isEmpty();
+        assertThat(RelayPromises.broken(playWithParties(rows()), MIN, 2)).isEmpty();
     }
 
     /** 일행이 앉을 자리가 났는데 뒤에 선 한 사람에게 쪼개 준다. */
@@ -272,7 +407,7 @@ class RelayPromisesTest {
             }
         };
 
-        List<String> broken = RelayPromises.broken(playWithParties(store), MIN);
+        List<String> broken = RelayPromises.broken(playWithParties(store), MIN, 2);
 
         // 표가 취소될 때마다, 일행이 수락할 때도 받을 수 있는 a나 b를 두고 한 자리가 비어 있다.
         assertThat(broken).hasSize(4).allMatch(line -> line.startsWith("P5"));
@@ -291,7 +426,7 @@ class RelayPromisesTest {
         engine.join(SHOW, "couple", 2, "1", START.plusSeconds(1));
         engine.cancel(SHOW, 4, "buyer-11", START.plusSeconds(2));
 
-        assertThat(RelayPromises.broken(store.snapshot(), MIN)).singleElement().asString().startsWith("P5 seats 11-12");
+        assertThat(RelayPromises.broken(store.snapshot(), MIN, 2)).singleElement().asString().startsWith("P5 seats 11-12");
     }
 
     @Test
@@ -350,14 +485,26 @@ class RelayPromisesTest {
         return store.snapshot();
     }
 
+    /** a, b, c가 줄을 선다. 1번 좌석을 제안받은 a(4번 배정)에게 알리지 못한 채 시간이 지나 b가 받고(5번), 2번 좌석이 또 취소된다(6번). */
+    private static RelaySnapshot playUntold(InMemoryRelayStore store) {
+        RelayEngine engine = new RelayEngine(store, WINDOW, 2);
+        for (String user : List.of("a", "b", "c")) {
+            engine.join(SHOW, user, 1, "1", START.plusSeconds(1));
+        }
+        engine.cancel(SHOW, 1, "buyer-1", START.plusSeconds(2));
+        engine.expireOverdue(SHOW, START.plusSeconds(2).plus(WINDOW.max()), 10);
+        engine.cancel(SHOW, 2, "buyer-2", START.plusSeconds(3).plus(WINDOW.max()));
+        return store.snapshot();
+    }
+
     private static Assignment withSeats(Assignment offer, SeatBlock seats) {
         return new Assignment(offer.id(), offer.showId(), seats, offer.waitingId(), offer.userId(), offer.status(),
-                offer.offeredAt(), offer.expiresAt(), offer.confirmedAt(), offer.endedAt());
+                offer.offeredAt(), offer.expiresAt(), offer.notifiedAt(), offer.confirmedAt(), offer.endedAt());
     }
 
     private static Assignment withDeadline(Assignment offer, Instant expiresAt) {
         return new Assignment(offer.id(), offer.showId(), offer.seats(), offer.waitingId(), offer.userId(), offer.status(),
-                offer.offeredAt(), expiresAt, offer.confirmedAt(), offer.endedAt());
+                offer.offeredAt(), expiresAt, offer.notifiedAt(), offer.confirmedAt(), offer.endedAt());
     }
 
     /**
@@ -376,12 +523,18 @@ class RelayPromisesTest {
             engine.cancel(SHOW, seat, "buyer-" + seat, now);
         }
         for (int minute = 0; minute < 12; minute++) {
+            tellEveryone(store, now);
             now = now.plus(Duration.ofMinutes(1));
             engine.expireOverdue(SHOW, now, 10);
             answer(engine, store, 1, now, true);
             answer(engine, store, 2, now, false);
         }
         return store.snapshot();
+    }
+
+    private static void tellEveryone(InMemoryRelayStore store, Instant now) {
+        List.copyOf(store.openOffers()).stream().filter(offer -> offer.notifiedAt() == null)
+                .forEach(offer -> store.markTold(offer, now));
     }
 
     private static void answer(RelayEngine engine, InMemoryRelayStore store, long waitingId, Instant now, boolean accept) {
@@ -424,7 +577,22 @@ class RelayPromisesTest {
                 waiting.offers(), joinedAt, endedAt);
     }
 
+    /** 알린 제안마다 통신사가 받아 둔 알림 하나씩. */
+    private static List<Delivered> delivered(RelaySnapshot snapshot) {
+        return snapshot.assignments().stream().filter(offer -> offer.notifiedAt() != null).map(offer ->
+                new Delivered(offer.id(), offer.userId(), Set.of(offer.seats().first()), offer.expiresAt())).toList();
+    }
+
+    private static Assignment toldAt(Assignment offer, Instant notifiedAt) {
+        return new Assignment(offer.id(), offer.showId(), offer.seats(), offer.waitingId(), offer.userId(), offer.status(),
+                offer.offeredAt(), offer.expiresAt(), notifiedAt, offer.confirmedAt(), offer.endedAt());
+    }
+
+    private static void assertMisdelivered(String promise, RelaySnapshot snapshot, List<Delivered> delivered) {
+        assertThat(RelayPromises.misdelivered(snapshot, delivered)).singleElement().asString().startsWith(promise);
+    }
+
     private static void assertBreaks(String promise, RelaySnapshot snapshot) {
-        assertThat(RelayPromises.broken(snapshot, MIN)).anyMatch(line -> line.startsWith(promise));
+        assertThat(RelayPromises.broken(snapshot, MIN, 2)).anyMatch(line -> line.startsWith(promise));
     }
 }

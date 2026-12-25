@@ -10,11 +10,13 @@ import com.seatrelay.lab.Simulation.Crowd;
 import com.seatrelay.lab.Simulation.Floor;
 import com.seatrelay.lab.Simulation.House;
 import com.seatrelay.lab.Simulation.Match;
+import com.seatrelay.lab.Simulation.Notices;
 import com.seatrelay.lab.Simulation.Outcome;
 import com.seatrelay.lab.Simulation.Rules;
 import com.seatrelay.relay.OfferWindow;
 import com.seatrelay.relay.SeatBlock;
 import com.seatrelay.relay.Waiting;
+import com.seatrelay.relay.Windows;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -53,6 +55,8 @@ import org.junit.jupiter.api.Test;
  * <p>견주는 것은 둘이고 분모는 모두 40이다. 취소표 40장 가운데 끝내 빈 것과, 줄의 앞에서부터 센 40명 가운데 새치기당한 사람이다. 빈 좌석 하나를
  * 새치기당한 사람 다섯과 같게 쳐서 손해 하나로 합친다. 이 채점 기준과 상황 열({@link #SCENES})과 방식 아홉은 한 번도 돌려 보기 전에
  * 정했다. {@link #EXACT_FIT_IN_FRONT}와 뒤의 두 실험은 첫 결과를 본 뒤에 더했다.
+ *
+ * <p>답할 시간은 이 실험을 하던 때 서버의 것이다. 그 뒤로 서버는 밤을 빼고 최대 1시간을 준다(docs/adr/0004-count-from-notice.md).
  */
 @Tag("lab")
 @Tag("party")
@@ -62,7 +66,7 @@ class PartyLab {
     private static final int PEOPLE_FOR_A_SEAT = 5;
 
     private static final Crowd CROWD = new Crowd("보통 (중앙값 3분)", 3, 1.2, 0.25, 0.7, 0.9);
-    private static final OfferWindow WINDOW = new OfferWindow(Duration.ofMinutes(2), Duration.ofHours(8), 2);
+    private static final OfferWindow WINDOW = Windows.sharing(Duration.ofMinutes(2), Duration.ofHours(8), 2);
     private static final int MAX_OFFERS = 2;
 
     private record Policy(String name, Allocation allocation) {
@@ -289,7 +293,8 @@ class PartyLab {
         Rules rules = new Rules(WINDOW, MAX_OFFERS, policy.allocation());
         Instant start = scene.cancelling().start();
         return new Row(scene, policy, LongStream.range(0, SHOWS).mapToObj(show ->
-                result(start, Simulation.run(show, scene.cancelling(), scene.crowd(), 0, scene.house(show), rules))).toList());
+                result(start, Simulation.run(show, scene.cancelling(), scene.crowd(), Notices.AT_ONCE, 0, scene.house(show),
+                        rules))).toList());
     }
 
     private static Result result(Instant start, Outcome outcome) {

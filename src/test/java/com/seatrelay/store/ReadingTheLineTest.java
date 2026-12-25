@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.seatrelay.TestcontainersConfiguration;
 import com.seatrelay.relay.Candidate;
+import com.seatrelay.relay.Windows;
 import com.seatrelay.store.BoardReader.Board;
 import com.seatrelay.store.BoardReader.SeatState;
 import java.time.Duration;
@@ -22,7 +23,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 빈 좌석을 나눠 주는 일은 공연 잠금을 쥔 채로 한다. 누구에게 주는지는 다른 테스트가 보고, 여기서는 줄이 길어도 몇 줄만 읽는지 본다.
+ * 빈 좌석을 나눠 주는 일은 공연 잠금을 쥔 채로 한다. 누구에게 주는지는 다른 테스트가 보고, 여기서는 줄이 길어도 몇 줄만 읽는지 본다. 알림을 찾는
+ * 일도 서버마다 0.5초에 한 번씩 돌므로 함께 본다.
  *
  * <p>PostgreSQL은 통계를 보고 계획을 고르는데, 줄이 갑자기 바뀐 뒤에는 통계가 한동안 낡아 있다. 그래서 통계를 낸 뒤에 줄을 바꾼다.
  */
@@ -41,6 +43,8 @@ class ReadingTheLineTest {
     ShowStore shows;
     @Autowired
     JdbcRelayStore store;
+    @Autowired
+    NoticeStore notices;
     @Autowired
     BoardReader boards;
     @Autowired
@@ -106,6 +110,47 @@ class ReadingTheLineTest {
 
             assertThat(board.seats()).hasSize(26 * 40).allMatch(seat -> seat.state() == SeatState.TAKEN);
         });
+    }
+
+    /** 이미 알리고 답을 기다리는 제안이 만 개 있다. 통계를 낸 뒤에 셋을 새로 제안했다. */
+    @Test
+    void offersThatWereToldAreNotRead() {
+        inAShow(showId -> {
+            offerSeats(showId, "told", 100_000, 10_000, true);
+            jdbc.sql("ANALYZE assignments").update();
+            offerSeats(showId, "new", 200_000, 3, false);
+
+            for (int i = 1; i <= CALLS; i++) {
+                long before = rowsRead("assignments");
+                List<Notice> due = notices.claim(PAGE, Windows.fixed(Duration.ofMinutes(10)));
+
+                assertThat(due).extracting(Notice::to).containsExactlyInAnyOrder("new-1", "new-2", "new-3");
+                assertThat(rowsRead("assignments") - before).as("rows read by call " + i).isLessThanOrEqualTo(5 * due.size());
+                jdbc.sql("UPDATE assignments SET notice_due_at = now(), notice_claimed_by = NULL WHERE id IN (:ids)")
+                        .param("ids", due.stream().map(Notice::offerId).toList()).update();
+            }
+        });
+    }
+
+    /** 좌석을 새로 놓고 한 사람에게 하나씩 제안한다. */
+    private void offerSeats(long showId, String name, int firstPosition, int people, boolean told) {
+        jdbc.sql("""
+                        WITH seat AS (
+                            INSERT INTO seats (show_id, label, position)
+                            SELECT :showId, :name || '-' || n, :firstPosition + n FROM generate_series(1, :people) n
+                            RETURNING label, position),
+                        person AS (
+                            INSERT INTO waitings (show_id, user_id, party_size, status, offers, joined_at)
+                            SELECT :showId, label, 1, 'OFFERED', 1, now() FROM seat
+                            RETURNING id, user_id)
+                        INSERT INTO assignments (show_id, first_position, seat_count, waiting_id, user_id, status, offered_at,
+                                                 expires_at, notified_at)
+                        SELECT :showId, position, 1, id, user_id, 'OFFERED', now(), now() + interval '1 hour',
+                               CASE WHEN :told THEN now() END
+                        FROM seat JOIN person ON label = user_id
+                        """)
+                .param("showId", showId).param("name", name).param("firstPosition", firstPosition).param("people", people)
+                .param("told", told).update();
     }
 
     private void inAShow(LongConsumer test) {

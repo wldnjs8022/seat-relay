@@ -32,6 +32,8 @@ final class ServerProcess implements AutoCloseable {
         command.addAll(List.of(ProcessHandle.current().info().command().orElseThrow(), "-Xmx256m", "-XX:TieredStopAtLevel=1",
                 "-cp", classpath(main), main.getName(), "--server.port=" + port, "--relay.server-name=" + port));
         command.addAll(settings);
+        // 실험을 도중에 끊어도 서버를 남기지 않는다.
+        Runtime.getRuntime().addShutdownHook(new Thread(this::close));
     }
 
     /** 진짜 서버에는 진짜 코드만 준다. 테스트 클래스가 함께 있으면 컴포넌트 스캔이 테스트용 설정까지 집는다. */

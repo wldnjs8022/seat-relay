@@ -2,18 +2,20 @@ package com.seatrelay.store;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.seatrelay.FreshDatabase;
 import com.seatrelay.IntegrationTest;
 import com.seatrelay.relay.Assignment;
-import com.seatrelay.relay.OfferWindow;
 import com.seatrelay.relay.RelayEngine;
 import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.relay.RelaySnapshot;
 import com.seatrelay.relay.SeatBlock;
 import com.seatrelay.relay.Waiting;
+import com.seatrelay.relay.Windows;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.stream.IntStream;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
@@ -23,7 +25,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** 한 사람에게 한 장씩만 주던 서버(V1)의 DB를 일행을 받는 서버의 것(V2)으로 옮긴다. */
+/** 한 사람에게 한 장씩만 주던 서버(V1)의 DB를 일행을 받고(V2) 알림을 보내는(V3) 서버의 것으로 옮긴다. */
 @IntegrationTest
 class PartiesMigrationTest {
 
@@ -68,25 +70,32 @@ class PartiesMigrationTest {
         migrate(database);
 
         RelaySnapshot moved = JdbcSnapshots.read(jdbc, 1);
-        assertThat(RelayPromises.broken(moved, Duration.ZERO)).isEmpty();
+        onlyTheOldLapseLooksWrong(moved);
         assertThat(moved.assignments()).extracting(Assignment::seats).containsExactlyElementsOf(
                 IntStream.of(1001, 1002, 1003, 2001, 2002, 2003, 1001, 1001, 1002, 1003, 1003)
                         .mapToObj(position -> new SeatBlock(position, 1)).toList());
         assertThat(moved.waitings()).hasSize(4).allSatisfy(waiting -> assertThat(waiting.partySize()).isEqualTo(1));
         assertThat(moved.show().maxParty()).isEqualTo(3);
         assertThat(JdbcSnapshots.read(jdbc, 2).show().maxParty()).isEqualTo(4);
+        // 앞의 버전에는 알림이 없었다. 답을 기다리는 두 제안을 이제 알린다.
+        assertThat(new NoticeStore(jdbc).claim(10, Windows.fixed(Duration.ofMinutes(10)))).extracting(Notice::to, Notice::seats)
+                .containsExactlyInAnyOrder(tuple("kim", List.of("A2")), tuple("park", List.of("A3")));
 
         // 이어서 둘이 온 일행이 줄을 서고, 따로 팔렸던 두 자리가 모이자 한꺼번에 받는다.
         JdbcRelayStore store = new JdbcRelayStore(jdbc);
-        RelayEngine engine =
-                new RelayEngine(store, new OfferWindow(Duration.ofMinutes(10), Duration.ofMinutes(10), 1), 2);
+        RelayEngine engine = new RelayEngine(store, Windows.fixed(Duration.ofMinutes(10)), 2);
         Instant now = Instant.parse("2100-01-01T10:30:00Z");
         Waiting couple = engine.join(moved.show(), "couple", 2, "1", now);
         engine.cancel(moved.show(), 4, "buyer-B1", now.plusSeconds(1));
         assertThat(store.findOpenOffer(couple.id())).isEmpty();
         engine.cancel(moved.show(), 5, "buyer-B2", now.plusSeconds(2));
         assertThat(store.findOpenOffer(couple.id())).get().extracting(Assignment::seats).isEqualTo(new SeatBlock(2001, 2));
-        assertThat(RelayPromises.broken(JdbcSnapshots.read(jdbc, 1), Duration.ZERO)).isEmpty();
+        onlyTheOldLapseLooksWrong(JdbcSnapshots.read(jdbc, 1));
+    }
+
+    /** 알림이 없던 때에 시간을 넘긴 choi는, 기록만 보면 알리지도 않고 줄에서 뺀 사람이다. */
+    private static void onlyTheOldLapseLooksWrong(RelaySnapshot moved) {
+        assertThat(RelayPromises.broken(moved, Duration.ZERO, 2)).singleElement().asString().startsWith("P10 waiting 3 ");
     }
 
     /** 이름으로 위치를 알 수 없는 좌석이 있으면 짐작해서 옮기지 않는다. */

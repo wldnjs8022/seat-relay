@@ -10,6 +10,7 @@ import com.seatrelay.relay.OfferWindow;
 import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.relay.RelaySnapshot;
 import com.seatrelay.relay.Waiting;
+import com.seatrelay.relay.Windows;
 import com.seatrelay.store.JdbcRelayStore;
 import com.seatrelay.store.JdbcSnapshots;
 import com.seatrelay.store.ShowLock;
@@ -142,6 +143,7 @@ class CrashAtEverySqlTest {
                 world.join("kim", "lee");
                 world.cancelFirstBuyer(0);
                 world.cancelFirstBuyer(1);
+                world.tellEveryone();
                 LockSupport.parkNanos(Duration.ofMillis(2).toNanos());
             }
 
@@ -333,7 +335,7 @@ class CrashAtEverySqlTest {
     }
 
     private static OfferWindow window(Duration fixed) {
-        return new OfferWindow(fixed, fixed, 1);
+        return Windows.fixed(fixed);
     }
 
     /** 공연 하나와, 연결을 끊을 수 있는 서버 하나. */
@@ -383,6 +385,12 @@ class CrashAtEverySqlTest {
             relay.cancel(ticket.id(), ticket.userId());
         }
 
+        /** 이 DB에는 알림을 보내는 서버가 없다. */
+        private void tellEveryone() {
+            jdbc.sql("UPDATE assignments SET notified_at = offered_at WHERE show_id = :id AND status = 'OFFERED'")
+                    .param("id", showId).update();
+        }
+
         private Assignment assignment(int index) {
             return snapshot().assignments().get(index);
         }
@@ -396,7 +404,7 @@ class CrashAtEverySqlTest {
         }
 
         private List<String> brokenPromises() {
-            return RelayPromises.broken(snapshot(), request.window.min());
+            return RelayPromises.broken(snapshot(), request.window.min(), 2);
         }
 
         /** 번호와 시각을 뺀 DB의 모습. 견줄 수 있게 줄과 배정을 순서대로 적는다. */

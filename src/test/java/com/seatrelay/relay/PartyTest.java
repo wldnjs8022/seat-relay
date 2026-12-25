@@ -26,13 +26,13 @@ class PartyTest {
             List.of(seats(1, 1), seats(2, 1), seats(3, 1), seats(4, 1), seats(11, 2), seats(21, 1)),
             START.minus(Duration.ofDays(30)));
     private final RelayEngine engine =
-            new RelayEngine(store, new OfferWindow(Duration.ofMinutes(1), WINDOW, 1), 2);
+            new RelayEngine(store, Windows.sharing(Duration.ofMinutes(1), WINDOW, 1), 2);
 
     private Instant now = START;
 
     @AfterEach
     void everyPromiseWasKept() {
-        assertThat(RelayPromises.broken(store.snapshot(), Duration.ofMinutes(1))).isEmpty();
+        assertThat(RelayPromises.broken(store.snapshot(), Duration.ofMinutes(1), 2)).isEmpty();
     }
 
     @Test
