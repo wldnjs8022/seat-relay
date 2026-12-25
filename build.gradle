@@ -17,6 +17,11 @@ repositories {
     mavenCentral()
 }
 
+// 알림을 받아 두는 가짜 통신사. 서버와 따로 돈다. compose와 테스트가 띄우고, 서버의 jar에는 들어가지 않는다.
+sourceSets {
+    carrier
+}
+
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
@@ -29,6 +34,7 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testImplementation 'org.springframework.boot:spring-boot-testcontainers'
     testImplementation 'org.testcontainers:testcontainers-postgresql'
+    testImplementation sourceSets.carrier.output
 }
 
 tasks.named('test') {
@@ -37,8 +43,8 @@ tasks.named('test') {
     }
 }
 
-// 실험. 다 돌리는 데 20분 남짓 걸려서 빌드에는 넣지 않고 이름을 불러 돌린다(./gradlew raceLab). 결과는 docs/results에 쓴다.
-['race', 'cost', 'window', 'crash'].each { lab ->
+// 실험. 다 돌리는 데 한 시간쯤 걸려서 빌드에는 넣지 않고 이름을 불러 돌린다(./gradlew raceLab). 결과는 docs/results에 쓴다.
+['race', 'cost', 'window', 'crash', 'party', 'counting', 'noticeCrash', 'noticeCost'].each { lab ->
     tasks.register("${lab}Lab", Test) {
         group = 'lab'
         testClassesDirs = sourceSets.test.output.classesDirs

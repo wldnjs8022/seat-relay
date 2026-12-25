@@ -6,10 +6,15 @@ const POLL_MS = 1000;
 const SILENT_AFTER = 14;
 const OFFERS_SHOWN = 5;
 const LINE_SHOWN = 10;
+const NOTICES_SHOWN = 4;
+const UNTOLD_AFTER_MS = 1500; // 알림은 보통 제안하고 1초 안에 나간다. 이만큼 지나도 알렸다는 표시가 없으면 화면에 적는다.
 const COUNTED = 1000; // 서버는 줄 선 사람을 여기까지만 센다(BoardReader).
 const READS_AT_ONCE = 3;
 const MARGIN_MS = 1000; // 내 차례의 남은 시간은 이만큼 짧게 보여 준다. 누른 것이 서버에 닿고 차례를 기다릴 시간이다.
-const DEMO_SHOW = { title: '겨울 콘서트', rows: 6, seatsPerRow: 12, closesInMinutes: 7 * 24 * 60 };
+// 줄마다 두 장, 한 장, 한 장, 네 장, 두 장, 두 장씩 함께 팔렸다. 그래서 A1과 A2는 한꺼번에, A3과 A4는 하나씩 취소해 볼 수 있다.
+const DEMO_SHOW = { title: '겨울 콘서트', rows: 6, seatsPerRow: 12, closesInMinutes: 7 * 24 * 60, bookings: [2, 1, 1, 4, 2, 2] };
+// 새 시연 공연의 줄에는 둘이 온 두 팀 뒤에 혼자 온 사람이 서 있다.
+const DEMO_LINE = [['minji-1', 2], ['seojun-2', 2], ['haeun-3', 1]];
 const NAMES = ['minji', 'seojun', 'haeun', 'doyun', 'jiwoo', 'yejun', 'sua', 'siwoo', 'ara', 'juwon', 'nari', 'taeo',
   'bora', 'eunho', 'dahye', 'gunwoo', 'yuna', 'hyunsu', 'sol', 'inha'];
 
@@ -26,6 +31,8 @@ const state = {
   servers: new Map(), // 서버 이름 → 그 서버가 마지막으로 답한 것이 몇 번째 요청이었나
   auto: false,
   plans: new Map(), // 봇이 받은 제안 → 언제 무엇이라 답할지
+  told: new Set(), // 통신사가 알림을 받아 둔 제안
+  mode: null, // 가짜 통신사가 지금 어떻게 하고 있나
 };
 
 // ---- API
@@ -55,13 +62,23 @@ async function api(method, path, { as, key, body } = {}) {
 const answerOffer = (assignmentId, userId, answer) =>
   api('POST', `/api/assignments/${assignmentId}/${answer}`, { as: userId });
 const cancelTicket = (assignmentId, userId) => api('POST', `/api/assignments/${assignmentId}/cancel`, { as: userId });
-const joinLine = (userId, key = crypto.randomUUID()) =>
-  api('POST', `/api/shows/${state.showId}/waitings`, { as: userId, key });
+const joinLine = (userId, partySize, key = crypto.randomUUID(), showId = state.showId) =>
+  api('POST', `/api/shows/${showId}/waitings`, { as: userId, key, body: { partySize } });
+
+/** 가짜 통신사에게 묻는다. nginx가 이어 준다. 서버만 따로 띄웠으면 없다. */
+async function carrier(path, options) {
+  const response = await fetch(`/carrier/${path}`, { ...options, signal: AbortSignal.timeout(3000), cache: 'no-store' });
+  if (!response.ok) throw new Error('통신사에 닿지 않습니다.');
+  return response.json();
+}
 
 // ---- 읽기
 
 let polling = null;
 let reading = 0;
+let asked = 0;
+let drawn = 0; // 지금 그려 둔 것은 몇 번째 읽기인가
+const UNREAD = '현황을 읽지 못하고 있습니다. 다시 읽는 중입니다.';
 
 /**
  * 앞의 읽기가 끝나지 않았어도 1초마다 새로 읽는다. 멈춘 서버에 걸린 읽기 하나가 화면을 몇 초씩 세우면 안 된다. 서버가 모두 느릴 때 더
@@ -72,6 +89,7 @@ async function poll() {
   polling = setTimeout(poll, POLL_MS);
   if (reading >= READS_AT_ONCE) return;
   reading++;
+  const turn = ++asked;
   const { showId, seat } = state;
   try {
     if (showId && !document.hidden) {
@@ -80,8 +98,10 @@ async function poll() {
         myPlace(state.me),
         seat ? api('GET', `/api/shows/${showId}/seats/${seat.id}/holders`) : null,
       ]);
-      const late = state.board && Date.parse(board.now) < Date.parse(state.board.now);
+      // 먼저 떠난 읽기가 늦게 오면 버린다. 그사이에 고른 좌석도, 수락한 것도 모르는 읽기다.
+      const late = turn < drawn || state.board && Date.parse(board.now) < Date.parse(state.board.now);
       if (showId === state.showId && !late) {
+        drawn = turn;
         state.board = board;
         state.place = place;
         state.skew = Date.parse(board.now) - Date.now();
@@ -90,12 +110,29 @@ async function poll() {
       }
     }
   } catch {
-    // 서버 하나가 죽은 것이라면 nginx가 다른 서버로 보냈을 것이다. 둘 다 답하지 않는다.
-    toast('현황을 읽지 못하고 있습니다. 다시 읽는 중입니다.');
+    // 서버 하나가 죽은 것이라면 nginx가 다른 서버로 보냈을 것이다. 둘 다 답하지 않는다. 누른 것이 실패했다는 말은 덮지 않는다.
+    if (!$('toast').classList.contains('shown') || $('toast').textContent === UNREAD) toast(UNREAD);
   } finally {
     reading--;
   }
   renderServers();
+}
+
+/** 통신사가 끊겨도 현황은 그려야 하므로 따로 읽는다. */
+async function pollCarrier() {
+  const { showId } = state;
+  try {
+    if (showId && !document.hidden) {
+      const [notices, { mode }] = await Promise.all([carrier(`notices?show=${showId}`), carrier('mode')]);
+      if (showId === state.showId) {
+        state.told = new Set(notices.map(({ key }) => Number.parseInt(key, 10))); // 번호가 "제안-마감"이다.
+        renderNotices(notices, mode);
+      }
+    }
+  } catch {
+    renderNotices(null);
+  }
+  setTimeout(pollCarrier, POLL_MS);
 }
 
 async function myPlace(me) {
@@ -124,11 +161,11 @@ function el(tag, props = {}, ...children) {
 /** 바뀐 것만 고친다. 다시 그리면 누르고 있던 버튼이 사라져 클릭이 먹지 않는다. */
 function renderList(list, items, keyOf, create, update = () => {}) {
   const old = new Map([...list.children].map(node => [node.dataset.key, node]));
-  const next = items.map(item => {
+  const next = items.map((item, i) => {
     const key = String(keyOf(item));
     const node = old.get(key) ?? create(item);
     node.dataset.key = key;
-    update(node, item);
+    update(node, item, i);
     return node;
   });
   const kept = new Set(next);
@@ -138,7 +175,11 @@ function renderList(list, items, keyOf, create, update = () => {}) {
   });
 }
 
-const people = count => count < COUNTED ? `${count}명` : `${COUNTED.toLocaleString()}명 이상`;
+const teams = count => count < COUNTED ? `${count}팀` : `${COUNTED.toLocaleString()}팀 이상`;
+/** 붙은 좌석을 "A1~A2"처럼 부른다. 하나면 "A1"이다. */
+const nameOf = labels => labels.length > 1 ? `${labels[0]}~${labels.at(-1)}` : labels[0];
+/** 이 좌석을 쥔 사람이 함께 쥔 좌석. */
+const blockOf = seat => state.board.seats.filter(other => other.assignmentId === seat.assignmentId).map(other => other.label);
 const nothing = text => ({ nothing: text });
 const isNothing = item => item.nothing !== undefined;
 
@@ -150,7 +191,8 @@ function render(holders) {
   $('start').hidden = true;
   $('board').hidden = false;
   renderSeats(board.seats);
-  renderOffers(board.seats.filter(seat => seat.state === 'OFFERED'));
+  // 제안 하나에 좌석이 여럿이면 첫 좌석으로 센다.
+  renderOffers(board.seats.filter((seat, i, all) => seat.state === 'OFFERED' && seat.assignmentId !== all[i - 1]?.assignmentId));
   renderPeople(board);
   renderMoves(board.moves);
   renderMe();
@@ -161,34 +203,34 @@ function render(holders) {
 function renderSeats(seats) {
   const grid = $('seats');
   const perRow = seats.filter(seat => seat.label[0] === seats[0].label[0]).length;
-  const left = Math.ceil(perRow / 2);
-  grid.style.gridTemplateColumns = `repeat(${left}, minmax(0, 1fr)) 10px repeat(${perRow - left}, minmax(0, 1fr))`;
+  grid.style.gridTemplateColumns = `repeat(${perRow}, minmax(0, 1fr))`;
   const counts = { sold: 0, offered: 0, won: 0, empty: 0 };
   renderList(grid, seats, seat => seat.id,
-    seat => {
-      const column = Number(seat.label.slice(1));
-      const button = el('button', { type: 'button', onclick: () => pickSeat(seat) }, el('span', { textContent: seat.label }));
-      button.style.gridColumn = column <= left ? column : column + 1;
-      return button;
-    },
-    (button, seat) => {
+    seat => el('button', { type: 'button', onclick: () => pickSeat(seat) }, el('span', { textContent: seat.label })),
+    (button, seat, i) => {
       const look = lookOf(seat);
       counts[look]++;
       const caught = look === 'won' && button.dataset.look === 'offered';
       button.dataset.look = look;
-      button.className = `seat ${look}${caught ? ' just-won' : ''}${state.seat?.id === seat.id ? ' selected' : ''}`;
+      button.className = `seat ${look}`;
+      button.classList.toggle('just-won', caught);
+      button.classList.toggle('selected', state.seat?.id === seat.id);
+      const held = seat.assignmentId !== null;
+      button.classList.toggle('with-prev', held && seats[i - 1]?.assignmentId === seat.assignmentId);
+      button.classList.toggle('with-next', held && seats[i + 1]?.assignmentId === seat.assignmentId);
       button.setAttribute('aria-label', `${seat.label}, ${LOOK_NAMES[look]}${seat.userId ? `, ${seat.userId}` : ''}`);
     });
   for (const [look, count] of Object.entries(counts)) $(`n-${look}`).textContent = count;
 }
 
 function renderOffers(offered) {
-  const soonest = [...offered].sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
-  const items = soonest.slice(0, OFFERS_SHOWN);
-  if (soonest.length > OFFERS_SHOWN) items.push(nothing(`그 밖에 ${soonest.length - OFFERS_SHOWN}건`));
-  if (!soonest.length) {
+  // 마감 순으로 늘어놓으면, 알리지 못해 마감이 미뤄질 때마다 줄이 서로 자리를 바꾼다. 누르려던 버튼 자리에 남의 버튼이 온다.
+  const oldest = [...offered].sort((a, b) => Date.parse(a.offeredAt) - Date.parse(b.offeredAt));
+  const items = oldest.slice(0, OFFERS_SHOWN);
+  if (oldest.length > OFFERS_SHOWN) items.push(nothing(`그 밖에 ${oldest.length - OFFERS_SHOWN}건`));
+  if (!oldest.length) {
     items.push(nothing(isClosed() ? '제안 마감이 지났습니다. 취소표가 나와도 넘기지 않습니다.'
-      : '취소표가 나오면 줄 맨 앞 사람에게 제안이 갑니다.'));
+      : '취소표가 나오면 그 좌석에 모두 앉을 수 있는 맨 앞 팀에게 제안이 갑니다.'));
   }
   renderList($('offers'), items, item => isNothing(item) ? item.nothing : item.assignmentId, item => {
     if (isNothing(item)) return el('li', { className: 'nothing', textContent: item.nothing });
@@ -197,43 +239,47 @@ function renderOffers(offered) {
       // 답한 줄이 사라지면 다음 줄이 그 자리로 올라온다. 두 번 누른 것의 두 번째가 다음 사람 대신 답하면 안 된다.
       onclick: event => event.detail > 1 || act(() => answerOffer(item.assignmentId, item.userId, word)),
     });
-    const row = el('li', {}, el('b', { textContent: item.label }), el('span', { className: 'who', textContent: item.userId }),
-      el('time', { className: 'num' }), answer('수락', 'accept'), answer('거절', 'decline'));
+    const to = el('span', { className: 'to' }, el('b', { textContent: nameOf(blockOf(item)) }),
+      el('span', { textContent: item.userId }), el('small', { textContent: '알림 확인 전' }));
+    const row = el('li', {}, to, el('time', { className: 'num' }), answer('수락', 'accept'), answer('거절', 'decline'));
     row.dataset.offeredAt = item.offeredAt;
     return row;
   }, (row, item) => {
-    // 서버가 모두 멈췄다 살아나면 같은 제안의 마감이 미뤄진다.
-    if (!isNothing(item)) row.dataset.expiresAt = item.expiresAt;
+    if (isNothing(item)) return;
+    // 알림이 늦거나 서버가 모두 멈췄다 살아나면 같은 제안의 마감이 미뤄진다.
+    row.dataset.expiresAt = item.expiresAt;
+    row.querySelector('small').hidden = item.notifiedAt !== null || now() - Date.parse(item.offeredAt) < UNTOLD_AFTER_MS;
   });
 }
 
 function renderPeople({ line, waitingCount }) {
-  $('n-waiting').textContent = people(waitingCount);
+  $('n-waiting').textContent = teams(waitingCount);
   const items = line.slice(0, LINE_SHOWN);
-  if (waitingCount > items.length) items.push(nothing(`그 뒤로 ${waitingCount - items.length}명${waitingCount < COUNTED ? '' : ' 이상'}`));
+  const behind = waitingCount - items.length;
+  if (behind > 0) items.push(nothing(`그 뒤로 ${behind}팀${waitingCount < COUNTED ? '' : ' 이상'}`));
   if (!waitingCount) items.push(nothing('기다리는 사람이 없습니다.'));
   const mine = item => item.waitingId === state.me?.waitingId;
   renderList($('line'), items, item => isNothing(item) ? item.nothing : [item.waitingId, mine(item)].join(),
     item => isNothing(item) ? el('li', { className: 'nothing', textContent: item.nothing })
-      : el('li', {}, el('b', { className: 'num' }), item.userId,
-        ...(mine(item) ? [el('em', { textContent: '나' })] : [])),
-    (row, item) => {
-      if (!isNothing(item)) row.firstChild.textContent = `${items.indexOf(item) + 1}번째`;
+      : el('li', {}, el('b', { className: 'num' }), el('span', { textContent: item.userId }),
+        ...(mine(item) ? [el('em', { textContent: '나' })] : []), el('i', { textContent: `${item.partySize}명` })),
+    (row, item, i) => {
+      if (!isNothing(item)) row.firstChild.textContent = `${i + 1}번째`;
     });
 }
 
 const MOVES = {
-  OFFERED: move => [`${move.userId}에게 `, move.seat, ' 제안'],
-  CONFIRMED: move => [`${move.userId}, `, move.seat, ' 수락'],
-  DECLINED: move => [`${move.userId}, `, move.seat, ' 거절'],
-  EXPIRED: move => [`${move.userId}, `, move.seat, ' 시간 초과'],
-  CANCELLED: move => [`${move.userId}, `, move.seat, ' 취소'],
+  OFFERED: move => [`${move.userId}에게 `, nameOf(move.seats), ' 제안'],
+  CONFIRMED: move => [`${move.userId}, `, nameOf(move.seats), ' 수락'],
+  DECLINED: move => [`${move.userId}, `, nameOf(move.seats), ' 거절'],
+  EXPIRED: move => [`${move.userId}, `, nameOf(move.seats), ' 시간 초과'],
+  CANCELLED: move => [`${move.userId}, `, nameOf(move.seats), ' 취소'],
 };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 
 function renderMoves(moves) {
   const items = moves.length ? moves : [nothing('아직 취소된 좌석이 없습니다.')];
-  renderList($('moves'), items, item => item.nothing ?? `${item.at} ${item.seat} ${item.kind} ${item.userId}`, item => {
+  renderList($('moves'), items, item => item.nothing ?? `${item.at} ${item.seats} ${item.kind} ${item.userId}`, item => {
     if (isNothing(item)) return el('li', { className: 'nothing', textContent: item.nothing });
     const [before, seat, after] = MOVES[item.kind](item);
     return el('li', {}, el('time', { className: 'num', textContent: clock.format(new Date(item.at)) }),
@@ -241,10 +287,31 @@ function renderMoves(moves) {
   });
 }
 
+/** 사람들이 받은 알림. 통신사가 받아 둔 그대로다. */
+function renderNotices(notices, mode) {
+  $('carrier').disabled = !notices;
+  // 바뀌었을 때만 옮긴다. 1초마다 옮기면, 방금 고른 것이 통신사에 닿기 전에 되돌아간다.
+  if (notices && mode !== state.mode) $('carrier').value = state.mode = mode;
+  const items = notices?.slice(0, NOTICES_SHOWN) ?? [nothing('통신사에 닿지 않습니다.')];
+  if (!items.length) items.push(nothing('좌석이 나면 제안받은 사람에게 알림이 갑니다.'));
+  renderList($('notices'), items, item => item.nothing ?? item.key, item => {
+    if (isNothing(item)) return el('li', { className: 'nothing', textContent: item.nothing });
+    const { to, seats, until } = item.notice;
+    return el('li', {}, el('time', { className: 'num', textContent: clock.format(new Date(item.receivedAt)) }),
+      el('p', {}, el('b', { textContent: to }), ` 님, ${nameOf(seats)} 좌석이 났습니다. ${clock.format(new Date(until))}까지 답해 주세요.`),
+      el('small'));
+  }, (row, item) => {
+    if (!isNothing(item)) row.lastChild.textContent = item.repeats ? `같은 알림이 ${item.repeats}번 더 와서 버렸습니다` : '';
+  });
+}
+
 const HOLDER_STATES = { OFFERED: '제안 중', CONFIRMED: '지금 주인', DECLINED: '거절', EXPIRED: '시간 초과', CANCELLED: '취소' };
 
 function renderHolders(holders) {
   $('relay-title').replaceChildren(el('b', { textContent: state.seat.label }), ` 좌석을 거쳐 간 사람 ${holders.length}명`);
+  const seat = state.board.seats.find(one => one.id === state.seat.id);
+  $('cancel-seat').hidden = !canCancel(seat);
+  if (canCancel(seat)) $('cancel-seat').textContent = `${nameOf(blockOf(seat))} 예매 취소`;
   renderList($('relay'), holders, holder => holder.assignmentId,
     holder => el('li', {}, holder.userId, el('small')),
     (row, holder) => {
@@ -268,13 +335,16 @@ let unlocking;
 function renderMe() {
   const box = $('me');
   const { me, place, board } = state;
-  const ticket = place?.status === 'SEATED' && board.seats.find(seat => seat.waitingId === place.waitingId && seat.state === 'TAKEN');
+  // 현황을 내 자리보다 한발 먼저 읽었으면 아직 "제안 중"일 수 있다. 그래도 이 좌석이다.
+  const ticket = place?.status === 'SEATED' && board.seats.find(seat => seat.waitingId === place.waitingId);
   let status = place?.status ?? 'NONE';
   if (status === 'SEATED' && !ticket) status = 'LEFT'; // 이어받은 좌석을 취소했다.
   if (status !== 'SEATED' && isClosed()) status = 'CLOSED';
-  const key = [board.show.id, status, place?.offer?.assignmentId, place?.offer?.expiresAt, ticket?.id].join();
+  const key = [board.show.id, status, place?.offer?.assignmentId, ticket?.id].join();
+  const deadline = box.querySelector('[data-expires-at]');
   if (box.dataset.key === key) {
-    if (status === 'WAITING') box.querySelector('.ahead').textContent = people(place.ahead);
+    if (status === 'WAITING') box.querySelector('.ahead').textContent = teams(place.ahead);
+    if (status === 'OFFERED') deadline.dataset.expiresAt = place.offer.expiresAt; // 알림이 늦으면 마감이 미뤄진다.
     return;
   }
   // 바뀌자마자 누른 것은 앞의 버튼을 보고 누른 것이다. 수락을 두 번 누르면 두 번째가 방금 받은 좌석을 취소하게 된다.
@@ -284,55 +354,67 @@ function renderMe() {
     unlocking = setTimeout(() => { box.inert = false; }, 500);
   }
   box.dataset.key = key;
-  if (status === 'OFFERED') toast(`${place.offer.seat} 좌석이 왔습니다.`);
+  if (status === 'OFFERED') toast(`${nameOf(place.offer.seats)} 좌석이 왔습니다.`);
+  if (status === 'WAITING' && deadline && Date.parse(deadline.dataset.expiresAt) <= now()) {
+    toast('알림이 갔는지 확인하지 못한 채 시간이 지나 제 순번으로 돌아왔습니다.');
+  }
   box.classList.toggle('my-turn', status === 'OFFERED');
 
   const say = (...parts) => el('p', {}, ...parts);
   const strong = text => el('b', { textContent: text });
   const button = (text, work, primary) =>
     el('button', { type: 'button', textContent: text, className: primary ? 'primary' : '', onclick: () => act(work) });
-  const rejoin = () => join(me.userId);
+  const rejoin = () => join(me.userId, place.partySize);
 
   if (status === 'WAITING') {
-    const ahead = strong(people(place.ahead));
+    const ahead = strong(teams(place.ahead));
     ahead.className = 'ahead';
-    box.replaceChildren(say(strong(me.userId), ' 님 앞에 ', ahead, '이 있습니다.'),
+    const size = place.partySize;
+    box.replaceChildren(say(strong(me.userId), size > 1 ? ` 님 일행 ${size}명 앞에 ` : ' 님 앞에 ', ahead, '이 있습니다.',
+      size > 1 ? ` 붙은 좌석 ${size}개가 비어야 제안이 옵니다. 그보다 적게 비면 뒷사람에게 먼저 갑니다.` : ''),
       button('그만 기다리기', () => api('DELETE', `/api/waitings/${me.waitingId}`, { as: me.userId })));
   } else if (status === 'OFFERED') {
     const left = strong('');
     left.className = 'num';
     left.dataset.expiresAt = place.offer.expiresAt;
-    const { seat, last } = place.offer;
+    const { seats, last } = place.offer;
     box.replaceChildren(
-      say(strong(seat), ' 좌석이 왔습니다. ', left, ' 안에 답해 주세요.', last ? ' 이번에 거절하면 줄에서 빠집니다.' : ''),
+      say(strong(nameOf(seats)), ' 좌석이 왔습니다. ', left, ' 안에 답해 주세요.', last ? ' 이번에 거절하면 줄에서 빠집니다.' : ''),
       button(last ? '거절하고 나가기' : '거절', () => answerOffer(place.offer.assignmentId, me.userId, 'decline')),
       button('수락', () => answerOffer(place.offer.assignmentId, me.userId, 'accept'), true));
   } else if (status === 'SEATED') {
-    box.replaceChildren(say(strong(ticket.label), ' 좌석을 이어받았습니다.'),
-      button('좌석 취소', () => cancelTicket(ticket.assignmentId, me.userId)));
+    const seats = blockOf(ticket);
+    box.replaceChildren(say(strong(nameOf(seats)), ' 좌석을 이어받았습니다.'),
+      button(seats.length > 1 ? '모두 취소' : '좌석 취소', () => cancelTicket(ticket.assignmentId, me.userId)));
   } else if (status === 'CLOSED') {
     box.replaceChildren(say('제안 마감이 지난 공연입니다. 위에서 새 시연 공연을 만들어 보세요.'));
   } else if (status === 'LAPSED') {
-    box.replaceChildren(say('시간 안에 답하지 않아 좌석이 다음 사람에게 넘어갔습니다.'), button('다시 줄 서기', rejoin, true));
+    box.replaceChildren(say('답할 시간이 지나 줄에서 빠졌습니다.'), button('다시 줄 서기', rejoin, true));
   } else {
     const name = el('input', {
       name: 'user', value: me?.userId ?? 'me', maxLength: 20, required: true, pattern: '[A-Za-z0-9_\\-]+',
       title: '영문, 숫자, -, _', autocomplete: 'off', spellcheck: false,
     });
     name.setAttribute('aria-label', '내 이름');
-    const form = el('form', { onsubmit: event => { event.preventDefault(); act(() => join(name.value)); } },
-      name, el('button', { className: 'primary', textContent: '줄 서기' }));
-    box.replaceChildren(say('직접 줄을 서 보세요. 차례가 오면 여기에 뜹니다.'), form);
+    const sizes = Array.from({ length: board.show.maxParty }, (_, i) => new Option(`${i + 1}명`, i + 1));
+    const size = el('select', { name: 'party' }, ...sizes);
+    size.setAttribute('aria-label', '인원');
+    const form = el('form', { onsubmit: event => { event.preventDefault(); act(() => join(name.value, Number(size.value))); } },
+      name, size, el('button', { className: 'primary', textContent: '줄 서기' }));
+    box.replaceChildren(say('직접 줄을 서 보세요. 여럿이면 붙은 좌석을 한꺼번에 받습니다.'), form);
   }
 }
 
 let joinKey = null;
 
-async function join(userId) {
+async function join(userId, partySize) {
   // 답을 듣기 전에 다시 누르면 같은 요청이다. 처음 것을 받고 멈췄던 서버가 나중에 깨어나도 줄에 두 번 서지 않는다.
   joinKey ??= crypto.randomUUID();
-  const place = await joinLine(userId, joinKey);
+  const place = await joinLine(userId, partySize, joinKey);
   joinKey = null;
+  if (place.partySize !== partySize && ['WAITING', 'OFFERED'].includes(place.status)) {
+    toast(`이미 ${place.partySize}명으로 줄을 서 있습니다. 인원을 바꾸려면 나갔다가 맨 뒤에 다시 서야 합니다.`);
+  }
   const me = { userId, waitingId: place.waitingId };
   localStorage.setItem(`me-${place.showId}`, JSON.stringify(me));
   if (place.showId === state.showId) state.me = me; // 답을 기다리는 사이에 다른 공연을 골랐을 수 있다.
@@ -374,7 +456,8 @@ setInterval(tick, 200);
 
 let toastTimer;
 function toast(text) {
-  $('toast').textContent = text;
+  // 떠 있는 말을 똑같이 다시 적으면 화면 낭독기가 자꾸 읽는다.
+  if (!$('toast').classList.contains('shown') || $('toast').textContent !== text) $('toast').textContent = text;
   $('toast').classList.add('shown');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $('toast').classList.remove('shown'), 3200);
@@ -393,7 +476,12 @@ async function act(work, repeatable = true) {
 }
 
 function pickSeat(seat) {
-  state.seat = { id: seat.id, label: seat.label };
+  if (!state.board) return; // 방금 공연을 바꿨다. 아직 보이는 것은 앞 공연의 좌석이다.
+  if (state.seat?.id !== seat.id) {
+    state.seat = { id: seat.id, label: seat.label };
+    // 새로 읽을 때까지 버튼에는 앞 좌석의 이름이 남는다. 그때 누르면 이름과 다른 예매를 취소하게 된다.
+    $('cancel-seat').hidden = true;
+  }
   poll();
 }
 
@@ -401,16 +489,27 @@ const pick = list => list[Math.floor(Math.random() * list.length)];
 const someone = () => `${pick(NAMES)}-${Math.floor(Math.random() * 900) + 100}`;
 /** 봇의 것인가. 다른 창에서 줄을 선 사람의 좌석을 취소하거나 그 사람의 제안에 답하면 안 된다. */
 const isBot = seat => NAMES.some(name => seat.userId.startsWith(`${name}-`));
+const canCancel = seat => seat.state === 'TAKEN' && (isBot(seat) || seat.userId.startsWith('buyer-'));
+/** 봇은 혼자나 둘이 온다. 서넛이 온 팀은 네 자리가 한꺼번에 나는 일이 드물어서 줄 앞에 쌓이기만 한다. */
+const someParty = () => pick([1, 1, 1, 2, 2]);
 
 async function cancelSomeone(seats) {
-  const taken = seats.filter(seat => seat.state === 'TAKEN' && (isBot(seat) || seat.userId.startsWith('buyer-')));
+  const taken = seats.filter(canCancel);
   if (!taken.length) return;
   const seat = pick(taken);
   await cancelTicket(seat.assignmentId, seat.userId);
 }
 
-$('cancel-one').onclick = () => act(() => cancelSomeone(state.board.seats), false);
-$('join-ten').onclick = () => act(() => Promise.all(Array.from({ length: 10 }, () => joinLine(someone()))), false);
+$('cancel-one').onclick = () => state.board && act(() => cancelSomeone(state.board.seats), false);
+$('cancel-seat').onclick = () => act(() => {
+  const seat = state.board.seats.find(one => one.id === state.seat.id);
+  return cancelTicket(seat.assignmentId, seat.userId);
+}, false);
+$('carrier').onchange = ({ target }) => act(() => carrier('mode', { method: 'PUT', body: target.value }).catch(error => {
+  target.value = state.mode;
+  throw error;
+}));
+$('join-ten').onclick = () => act(() => Promise.all(Array.from({ length: 10 }, () => joinLine(someone(), someParty()))), false);
 $('auto').onclick = () => {
   setAuto(!state.auto);
   poll();
@@ -425,15 +524,16 @@ function setAuto(on) {
 
 // ---- 자동 시연. 봇도 화면이 부르는 것과 같은 API만 부른다.
 
-/** 제안을 받은 봇은 한 번만 마음을 정한다. 넷 중 하나는 알림을 못 보고 시간을 넘긴다. */
+/** 알림을 받은 봇은 한 번만 마음을 정한다. 넷 중 하나는 알림을 보지 못하고 시간을 넘긴다. */
 function planFor(seat) {
   const dice = Math.random();
-  const offeredAt = Date.parse(seat.offeredAt);
   return {
     answer: dice < 0.5 ? 'accept' : dice < 0.75 ? 'decline' : null,
-    at: offeredAt + (0.2 + Math.random() * 0.6) * (Date.parse(seat.expiresAt) - offeredAt),
+    at: now() + (0.2 + Math.random() * 0.6) * (Date.parse(seat.expiresAt) - now()),
   };
 }
+
+const isTold = seat => seat.notifiedAt !== null || state.told.has(seat.assignmentId);
 
 async function botsAct({ seats, waitingCount }) {
   if (isClosed()) {
@@ -443,7 +543,7 @@ async function botsAct({ seats, waitingCount }) {
   }
   const work = [];
   const offered = seats.filter(seat => seat.state === 'OFFERED' && isBot(seat));
-  for (const seat of offered) {
+  for (const seat of offered.filter(isTold)) {
     if (!state.plans.has(seat.assignmentId)) state.plans.set(seat.assignmentId, planFor(seat));
     const plan = state.plans.get(seat.assignmentId);
     if (plan.answer && plan.at <= now()) {
@@ -451,9 +551,9 @@ async function botsAct({ seats, waitingCount }) {
       plan.answer = null;
     }
   }
-  if (waitingCount < 8) work.push(...Array.from({ length: 4 }, () => joinLine(someone())));
-  else if (waitingCount < 24 && Math.random() < 0.5) work.push(joinLine(someone()));
-  if (offered.length < 7 && Math.random() < 0.6) work.push(cancelSomeone(seats));
+  if (waitingCount < 8) work.push(...Array.from({ length: 4 }, () => joinLine(someone(), someParty())));
+  else if (waitingCount < 24 && Math.random() < 0.5) work.push(joinLine(someone(), someParty()));
+  if (new Set(offered.map(seat => seat.assignmentId)).size < 7 && Math.random() < 0.6) work.push(cancelSomeone(seats));
   // 그 사이 시간이 지났거나 남이 먼저 눌렀으면 서버가 거절한다. 봇에게는 흔한 일이라 넘어간다.
   await Promise.allSettled(work);
 }
@@ -464,8 +564,9 @@ async function openShow(showId) {
   Object.assign(state, { showId, board: null, place: null, seat: null });
   state.me = JSON.parse(localStorage.getItem(`me-${showId}`));
   history.replaceState(null, '', `#${showId}`);
-  $('relay-title').textContent = '좌석을 누르면 거쳐 간 사람들이 보입니다';
+  $('relay-title').textContent = '좌석을 누르면 거쳐 간 사람들이 보이고, 그 예매를 취소해 볼 수 있습니다';
   $('relay').replaceChildren();
+  $('cancel-seat').hidden = true;
   $('shows').value = showId;
   await poll();
 }
@@ -486,6 +587,7 @@ async function loadShows(preferred) {
 
 async function createShow() {
   const show = await api('POST', '/api/shows', { body: DEMO_SHOW });
+  for (const [userId, partySize] of DEMO_LINE) await joinLine(userId, partySize, undefined, show.id);
   await loadShows(show.id);
 }
 
@@ -504,3 +606,4 @@ function start() {
   });
 }
 start();
+pollCarrier();

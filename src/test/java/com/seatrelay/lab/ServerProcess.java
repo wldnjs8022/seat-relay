@@ -18,17 +18,22 @@ import java.util.stream.Collectors;
 /** 따로 도는 JVM에 띄운 서버 한 대. 운영체제 신호로 죽이고 멈춘다. */
 final class ServerProcess implements AutoCloseable {
 
+    /** 포트 번호. DB에는 이 이름으로 연결한다. */
+    final String name;
     final String url;
     private final List<String> command = new ArrayList<>();
     private final Path log;
     private Process process;
 
     ServerProcess(Class<?> main, int port, Path log, List<String> settings) {
+        this.name = "" + port;
         this.url = "http://127.0.0.1:" + port;
         this.log = log;
         command.addAll(List.of(ProcessHandle.current().info().command().orElseThrow(), "-Xmx256m", "-XX:TieredStopAtLevel=1",
                 "-cp", classpath(main), main.getName(), "--server.port=" + port, "--relay.server-name=" + port));
         command.addAll(settings);
+        // 실험을 도중에 끊어도 서버를 남기지 않는다.
+        Runtime.getRuntime().addShutdownHook(new Thread(this::close));
     }
 
     /** 진짜 서버에는 진짜 코드만 준다. 테스트 클래스가 함께 있으면 컴포넌트 스캔이 테스트용 설정까지 집는다. */

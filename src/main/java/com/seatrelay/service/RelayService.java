@@ -58,10 +58,10 @@ public class RelayService {
         this.transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
-    public Waiting join(long showId, String userId, String requestId) {
+    public Waiting join(long showId, String userId, int partySize, String requestId) {
         long start = System.nanoTime();
-        Optional<Waiting> joined = gate.together(showId,
-                () -> locked(showId, lock::shared, (show, now) -> engine.joinIfFull(show, userId, requestId, now)));
+        Optional<Waiting> joined = gate.together(showId, () -> locked(showId, lock::shared,
+                (show, now) -> engine.joinIfNothingFits(show, userId, partySize, requestId, now)));
         if (joined.isPresent()) {
             return joined.get();
         }
@@ -70,7 +70,7 @@ public class RelayService {
         long left = JOIN_PATIENCE.toNanos() - (System.nanoTime() - start);
         Duration half = Duration.ofNanos(Math.max(0, left) / 2);
         return gate.alone(showId, half, () -> locked(showId, id -> lock.exclusive(id, half),
-                (show, now) -> engine.join(show, userId, requestId, now)));
+                (show, now) -> engine.join(show, userId, partySize, requestId, now)));
     }
 
     public Waiting leave(long waitingId, String userId) {

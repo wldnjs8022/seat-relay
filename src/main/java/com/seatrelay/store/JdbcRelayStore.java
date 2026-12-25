@@ -2,23 +2,29 @@ package com.seatrelay.store;
 
 import com.seatrelay.relay.Assignment;
 import com.seatrelay.relay.AssignmentStatus;
-import com.seatrelay.relay.Match;
+import com.seatrelay.relay.Candidate;
 import com.seatrelay.relay.RelayStore;
+import com.seatrelay.relay.SeatBlock;
 import com.seatrelay.relay.Waiting;
 import com.seatrelay.relay.WaitingStatus;
+import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.TreeMap;
+import java.util.stream.Stream;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.core.simple.JdbcClient.StatementSpec;
 import org.springframework.stereotype.Repository;
 
 /**
- * PostgreSQL 저장소. 부르는 쪽이 이미 공연 잠금({@link ShowLock})을 쥐고 있으므로 행을 따로 잠그지 않는다.
+ * PostgreSQL 저장소. 부르는 쪽이 이미 공연 잠금({@link ShowLock})을 쥐고 있으므로 행을 따로 잠그지 않는다. 공연 잠금 없이 배정을 고치는 것은
+ * {@link NoticeStore}뿐이고, 왜 부딪히지 않는지도 거기에 적었다.
  *
  * <p>상태를 바꾸는 UPDATE에는 모두 지금 상태를 조건으로 단다. 공연 잠금이 있으면 늘 맞는 조건이지만, 잠금을 잊은 코드가 생겼을
  * 때 남의 결과를 조용히 덮어쓰지 않고 실패하게 한다.
@@ -72,11 +78,35 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     @Override
-    public boolean hasEmptySeat(long showId) {
-        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM seats WHERE show_id = :showId AND empty_since IS NOT NULL)")
+    public NavigableMap<Integer, Instant> findEmptySeats(long showId) {
+        NavigableMap<Integer, Instant> emptySince = new TreeMap<>();
+        jdbc.sql("SELECT position, empty_since FROM seats WHERE show_id = :showId AND empty_since IS NOT NULL")
                 .param("showId", showId)
-                .query(Boolean.class)
-                .single();
+                .query(rs -> {
+                    emptySince.put(rs.getInt("position"), instant(rs, "empty_since"));
+                });
+        return emptySince;
+    }
+
+    /**
+     * 가장 큰 인원은 값으로 넘기지 않고 문장에 적는다. 그래야 PostgreSQL이 그 인원까지만 담은 부분 인덱스(V2의 waitings_line_1부터 3까지)를
+     * 언제나 쓸 수 있다. 앉을 수 없는 일행이 앞에 수만 팀 서 있어도 읽지 않는다.
+     */
+    @Override
+    public List<Candidate> findInLine(long showId, int maxParty, long after, int limit) {
+        return jdbc.sql("""
+                        SELECT w.*, CASE WHEN offers > 0 THEN
+                                        ARRAY(SELECT first_position FROM assignments WHERE waiting_id = w.id) END AS offered
+                        FROM waitings w
+                        WHERE show_id = :showId AND status = 'WAITING' AND party_size <= %d AND id > :after
+                        ORDER BY id
+                        LIMIT :limit
+                        """.formatted(maxParty))
+                .param("showId", showId)
+                .param("after", after)
+                .param("limit", limit)
+                .query(JdbcRelayStore::candidate)
+                .list();
     }
 
     @Override
@@ -107,16 +137,17 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     @Override
-    public Waiting joinLine(long showId, String userId, String requestId, Instant now) {
+    public Waiting joinLine(long showId, String userId, int partySize, String requestId, Instant now) {
         // 같은 사람의 등록 둘이 겹치면(버튼 두 번 누르기) 뒤의 것은 앞의 것이 커밋하기를 기다렸다가 아무것도 넣지 않는다.
         Waiting joined = jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, status, joined_at)
-                        VALUES (:showId, :userId, 'WAITING', :now)
+                        INSERT INTO waitings (show_id, user_id, party_size, status, joined_at)
+                        VALUES (:showId, :userId, :partySize, 'WAITING', :now)
                         ON CONFLICT DO NOTHING
                         RETURNING *
                         """)
                 .param("showId", showId)
                 .param("userId", userId)
+                .param("partySize", partySize)
                 .param("now", utc(now))
                 .query(JdbcRelayStore::waiting)
                 .optional()
@@ -142,47 +173,31 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     /**
-     * 줄의 앞사람부터 보면서 받을 수 있는 가장 오래 빈 좌석을 찾는다. 빈 좌석마다 줄을 앞에서부터 훑으면 뜻은 같지만, 앞에서 3만 명이 빠져나간
-     * 줄에 좌석 300개가 비었을 때 2초가 걸렸다. 마지막 EXISTS는 빈 좌석이 없을 때 줄을 끝까지 훑지 않게 한다.
+     * 좌석부터 바꾸고 배정을 적는다. 잠금을 잊은 코드 둘이 겹치면 좌석의 행에서 하나가 기다렸다가 실패한다. 배정부터 적으면 둘이 먼저 적고 나서
+     * 서로를 기다리느라 교착이 된다. 제외 제약은 유니크 인덱스와 달리 적은 뒤에 견주기 때문이다.
      */
     @Override
-    public Optional<Match> nextMatch(long showId) {
-        return jdbc.sql("""
-                        SELECT seat.id AS seat_id, w.*
-                        FROM waitings w
-                        CROSS JOIN LATERAL (
-                            SELECT s.id FROM seats s
-                            WHERE s.show_id = w.show_id AND s.empty_since IS NOT NULL
-                              AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.seat_id = s.id AND a.waiting_id = w.id)
-                            ORDER BY s.empty_since, s.id
-                            LIMIT 1
-                        ) seat
-                        WHERE w.show_id = :showId AND w.status = 'WAITING'
-                          AND EXISTS (SELECT 1 FROM seats WHERE show_id = :showId AND empty_since IS NOT NULL)
-                        ORDER BY w.id
-                        LIMIT 1
+    public void offer(Waiting waiting, SeatBlock seats, Instant now, Instant expiresAt) {
+        change(seats.count(), jdbc.sql("""
+                        UPDATE seats SET empty_since = NULL
+                        WHERE show_id = :showId AND position BETWEEN :first AND :last AND empty_since IS NOT NULL
                         """)
-                .param("showId", showId)
-                .query((rs, row) -> new Match(rs.getLong("seat_id"), waiting(rs, row)))
-                .optional();
-    }
-
-    @Override
-    public void offer(Match match, Instant now, Instant expiresAt) {
-        Waiting waiting = match.waiting();
-        changeOne(jdbc.sql("UPDATE seats SET empty_since = NULL WHERE id = :seatId AND empty_since IS NOT NULL")
-                .param("seatId", match.seatId()));
+                .param("showId", waiting.showId())
+                .param("first", seats.first())
+                .param("last", seats.last()));
         changeOne(jdbc.sql("""
                         UPDATE waitings SET status = 'OFFERED', offers = offers + 1
                         WHERE id = :waitingId AND status = 'WAITING'
                         """)
                 .param("waitingId", waiting.id()));
         changeOne(jdbc.sql("""
-                        INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
-                        VALUES (:showId, :seatId, :waitingId, :userId, 'OFFERED', :now, :expiresAt)
+                        INSERT INTO assignments (show_id, first_position, seat_count, waiting_id, user_id, status, offered_at,
+                                                 expires_at)
+                        VALUES (:showId, :first, :count, :waitingId, :userId, 'OFFERED', :now, :expiresAt)
                         """)
                 .param("showId", waiting.showId())
-                .param("seatId", match.seatId())
+                .param("first", seats.first())
+                .param("count", seats.count())
                 .param("waitingId", waiting.id())
                 .param("userId", waiting.userId())
                 .param("now", utc(now))
@@ -191,7 +206,11 @@ public class JdbcRelayStore implements RelayStore {
 
     @Override
     public Assignment extend(Assignment offer, Instant expiresAt) {
-        return jdbc.sql("UPDATE assignments SET expires_at = :expiresAt WHERE id = :id AND status = 'OFFERED' RETURNING *")
+        return jdbc.sql("""
+                        UPDATE assignments SET expires_at = :expiresAt, notified_at = NULL, notice_due_at = offered_at
+                        WHERE id = :id AND status = 'OFFERED'
+                        RETURNING *
+                        """)
                 .param("id", offer.id())
                 .param("expiresAt", utc(expiresAt))
                 .query(JdbcRelayStore::assignment)
@@ -210,18 +229,28 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     @Override
-    public void release(Assignment assignment, AssignmentStatus endedAs, Instant now) {
-        changeOne(jdbc.sql("""
+    public Assignment release(Assignment assignment, AssignmentStatus endedAs, Instant now) {
+        Assignment ended = jdbc.sql("""
                         UPDATE assignments SET status = :endedAs, ended_at = :now
                         WHERE id = :id AND status = :status
+                        RETURNING *
                         """)
                 .param("id", assignment.id())
                 .param("status", assignment.status().name())
                 .param("endedAs", endedAs.name())
+                .param("now", utc(now))
+                .query(JdbcRelayStore::assignment)
+                .single();
+        SeatBlock seats = assignment.seats();
+        change(seats.count(), jdbc.sql("""
+                        UPDATE seats SET empty_since = :now
+                        WHERE show_id = :showId AND position BETWEEN :first AND :last AND empty_since IS NULL
+                        """)
+                .param("showId", assignment.showId())
+                .param("first", seats.first())
+                .param("last", seats.last())
                 .param("now", utc(now)));
-        changeOne(jdbc.sql("UPDATE seats SET empty_since = :now WHERE id = :seatId AND empty_since IS NULL")
-                .param("seatId", assignment.seatId())
-                .param("now", utc(now)));
+        return ended;
     }
 
     @Override
@@ -240,24 +269,36 @@ public class JdbcRelayStore implements RelayStore {
     }
 
     private static void changeOne(StatementSpec statement) {
+        change(1, statement);
+    }
+
+    private static void change(int rows, StatementSpec statement) {
         int changed = statement.update();
-        if (changed != 1) {
-            throw new IllegalStateException("Expected to change exactly one row but changed " + changed
+        if (changed != rows) {
+            throw new IllegalStateException("Expected to change exactly " + rows + " row(s) but changed " + changed
                     + "; the show lock was probably not held");
         }
     }
 
     static Waiting waiting(ResultSet rs, int row) throws SQLException {
-        return new Waiting(rs.getLong("id"), rs.getLong("show_id"), rs.getString("user_id"),
+        return new Waiting(rs.getLong("id"), rs.getLong("show_id"), rs.getString("user_id"), rs.getInt("party_size"),
                 WaitingStatus.valueOf(rs.getString("status")), rs.getInt("offers"), instant(rs, "joined_at"),
                 instant(rs, "ended_at"));
     }
 
+    private static Candidate candidate(ResultSet rs, int row) throws SQLException {
+        Waiting waiting = waiting(rs, row);
+        Array offered = rs.getArray("offered");
+        return new Candidate(waiting, offered == null ? List.of() : Stream.of((Integer[]) offered.getArray())
+                .map(first -> new SeatBlock(first, waiting.partySize())).toList());
+    }
+
     static Assignment assignment(ResultSet rs, int row) throws SQLException {
-        return new Assignment(rs.getLong("id"), rs.getLong("show_id"), rs.getLong("seat_id"),
+        return new Assignment(rs.getLong("id"), rs.getLong("show_id"),
+                new SeatBlock(rs.getInt("first_position"), rs.getInt("seat_count")),
                 rs.getObject("waiting_id", Long.class), rs.getString("user_id"),
                 AssignmentStatus.valueOf(rs.getString("status")), instant(rs, "offered_at"), instant(rs, "expires_at"),
-                instant(rs, "confirmed_at"), instant(rs, "ended_at"));
+                instant(rs, "notified_at"), instant(rs, "confirmed_at"), instant(rs, "ended_at"));
     }
 
     static Instant instant(ResultSet rs, String column) throws SQLException {

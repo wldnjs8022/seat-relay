@@ -13,6 +13,8 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.TransactionSystemException;
+import org.springframework.validation.Errors;
+import org.springframework.validation.method.ParameterErrors;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -30,11 +32,14 @@ class ApiErrors extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiErrors.class);
 
-    /** 어느 헤더가 왜 잘못됐는지 적는다. 스프링의 기본 답은 "Validation failure"뿐이다. */
+    /** 어느 헤더나 본문의 어느 값이 왜 잘못됐는지 적는다. 스프링의 기본 답은 "Validation failure"뿐이다. */
     @Override
     protected ResponseEntity<Object> handleHandlerMethodValidationException(HandlerMethodValidationException e,
             HttpHeaders headers, HttpStatusCode status, WebRequest request) {
         e.getBody().setDetail(e.getParameterValidationResults().stream().map(result -> {
+            if (result instanceof ParameterErrors body) {
+                return fields(body);
+            }
             RequestHeader header = result.getMethodParameter().getParameterAnnotation(RequestHeader.class);
             String name = header != null ? header.value() : result.getMethodParameter().getParameterName();
             return name + ": " + result.getResolvableErrors().getFirst().getDefaultMessage();
@@ -46,9 +51,13 @@ class ApiErrors extends ResponseEntityExceptionHandler {
     @Override
     protected ResponseEntity<Object> handleMethodArgumentNotValid(MethodArgumentNotValidException e, HttpHeaders headers,
             HttpStatusCode status, WebRequest request) {
-        e.getBody().setDetail(e.getFieldErrors().stream().map(error -> error.getField() + ": " + error.getDefaultMessage())
-                .collect(Collectors.joining(", ")));
+        e.getBody().setDetail(fields(e));
         return handleExceptionInternal(e, null, headers, status, request);
+    }
+
+    private static String fields(Errors body) {
+        return body.getFieldErrors().stream().map(error -> error.getField() + ": " + error.getDefaultMessage())
+                .collect(Collectors.joining(", "));
     }
 
     @ExceptionHandler
@@ -56,7 +65,7 @@ class ApiErrors extends ResponseEntityExceptionHandler {
         HttpStatus status = switch (e.code()) {
             case NOT_FOUND -> HttpStatus.NOT_FOUND;
             case OFFER_EXPIRED -> HttpStatus.GONE;
-            case SHOW_CLOSED, OFFER_ALREADY_ANSWERED, NOT_CONFIRMED -> HttpStatus.CONFLICT;
+            case SHOW_CLOSED, PARTY_TOO_LARGE, OFFER_ALREADY_ANSWERED, NOT_CONFIRMED -> HttpStatus.CONFLICT;
         };
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, e.getMessage());
         problem.setProperty("code", e.code());

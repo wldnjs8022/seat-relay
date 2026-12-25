@@ -1,5 +1,8 @@
-# docker compose up 뒤 http://localhost:8090 을 연다. 서버를 직접 고쳐 가며 볼 때는 DB만 띄우고, 답할 시간은 아래와 같이 짧게 준다.
-#   docker compose up -d db && RELAY_OFFER_WINDOW_MIN=8s RELAY_OFFER_WINDOW_MAX=15s ./gradlew bootRun
+# docker compose up 뒤 http://localhost:8090 을 연다. 서버를 직접 고쳐 가며 볼 때는 DB와 통신사만 띄우고, 답할 시간은 아래와 같이 짧게 준다.
+#   docker compose up -d db carrier
+#   RELAY_OFFER_WINDOW_MIN=8s RELAY_OFFER_WINDOW_MAX=15s RELAY_OFFER_WINDOW_NIGHT_UNTIL=00:00 \
+#     RELAY_OFFER_WINDOW_NOTICE_GRACE=30s ./gradlew bootRun
+# 이때는 nginx가 없어서 화면의 "받은 알림"에 "통신사에 닿지 않습니다"라고 나온다. 알림은 그래도 간다. http://localhost:8092/notices?show=1 에서 본다.
 name: seat-relay
 
 x-app: &app
@@ -9,9 +12,12 @@ x-app: &app
     SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/relay
     # 컨테이너 밖으로는 proxy만 열려 있다.
     SERVER_ADDRESS: 0.0.0.0
-    # 시연에서는 만료를 눈으로 볼 수 있게 짧게 준다.
+    # 시연에서는 만료를 눈으로 볼 수 있게 짧게 준다. 새벽에 띄워도 볼 수 있게 밤도 없앤다.
     RELAY_OFFER_WINDOW_MIN: 8s
     RELAY_OFFER_WINDOW_MAX: 15s
+    RELAY_OFFER_WINDOW_NIGHT_UNTIL: "00:00"
+    RELAY_OFFER_WINDOW_NOTICE_GRACE: 30s
+    RELAY_CARRIER_URL: http://carrier:8092
   depends_on:
     db:
       condition: service_healthy
@@ -37,13 +43,30 @@ services:
       timeout: 2s
       retries: 60
 
-  # 같은 서버 두 대다. 하나를 죽이거나(docker compose kill app-1) 멈춰(docker compose pause app-1) 본다.
+  # 같은 서버 두 대다. 하나를 죽이거나(docker compose kill app-1) 멈춰(docker compose pause app-1) 본다. 죽인 서버가 보내던 알림은 다른 서버가
+  # 5초 뒤에 다시 보낸다. min이 8초면 그만큼 늦어도 마감을 미루므로, 이때는 똑같은 알림이 아니라 마감이 몇 초 늦은 알림이 한 번 더 간다.
   app-1:
     <<: *app
     hostname: app-1
   app-2:
     <<: *app
     hostname: app-2
+
+  # 알림을 받아 두기만 하는 가짜 통신사. 어디로도 보내지 않는다. 서버는 통신사 없이도 뜨고, 통신사가 죽어 있어도 제 일을 한다. 그래서 depends_on에
+  # 적지 않는다.
+  carrier:
+    build:
+      context: .
+      target: carrier
+    image: seat-relay-carrier
+    ports:
+      - "127.0.0.1:8092:8092"
+    healthcheck:
+      test: curl -fs http://localhost:8092/mode
+      interval: 2s
+      timeout: 2s
+      start_period: 30s
+      retries: 3
 
   proxy:
     image: nginx:1.30.2-alpine

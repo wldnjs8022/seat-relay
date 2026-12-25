@@ -3,11 +3,11 @@ package com.seatrelay.lab;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.seatrelay.relay.Assignment;
-import com.seatrelay.relay.OfferWindow;
 import com.seatrelay.relay.RelayEngine;
 import com.seatrelay.relay.RelayPromises;
 import com.seatrelay.relay.Show;
 import com.seatrelay.relay.Waiting;
+import com.seatrelay.relay.Windows;
 import com.seatrelay.service.OfferSweeper;
 import com.seatrelay.service.RelayProperties;
 import com.seatrelay.service.RelayService;
@@ -22,9 +22,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.LongSummaryStatistics;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -40,6 +43,8 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -69,12 +74,14 @@ class LockCostLab {
     private static final Duration WARM_UP = Duration.ofSeconds(2);
     private static final Duration RUN = Duration.ofSeconds(10);
     private static final Duration BETWEEN_CANCELS = Duration.ofMillis(100);
+    /** 방법마다 이만큼 되풀이해 잰다. 한 번만 쟀더니 같은 방법도 1초에 천 건이 넘게 다를 때가 있었다. */
+    private static final int PASSES = 5;
     /** 서버마다 등록을 쉬지 않고 보내는 사람. 서버 안의 문이 이 가운데 다섯씩 DB로 들여보낸다. */
     private static final int JOINERS_PER_SERVER = 16;
     private static final int CONNECTIONS_PER_SERVER = 20;
     private static final Duration WINDOW = Duration.ofMinutes(10);
     private static final RelayProperties PROPERTIES =
-            new RelayProperties(new OfferWindow(WINDOW, WINDOW, 1), 2, Duration.ZERO);
+            new RelayProperties(Windows.fixed(WINDOW), 2, Duration.ZERO);
 
     /** 이 스레드가 방금 보낸 요청에서 DB가 되돌린 트랜잭션의 수. 보내기 전에 0으로 둔다. */
     private static final ThreadLocal<Integer> ROLLED_BACK = ThreadLocal.withInitial(() -> 0);
@@ -88,47 +95,64 @@ class LockCostLab {
     private static final int[] RUSHES = {1_000, 3_000, 10_000};
     private static final int SHOWS_PER_RUSH = 5;
 
+    private record Method(String lock, Function<LabDatabase, RelayService> server) {
+    }
+
+    private static final Method ALL_EXCLUSIVE = new Method("등록도 배타로 (권고 잠금)", db -> server(db, new ShowLock(db.jdbc) {
+        @Override
+        public void shared(long showId) {
+            exclusive(showId);
+        }
+    }));
+    private static final Method ROW_LOCK = new Method("공연 행에 FOR SHARE / FOR UPDATE", db -> server(db, new ShowLock(db.jdbc) {
+        @Override
+        public void shared(long showId) {
+            db.jdbc.sql("SELECT id FROM shows WHERE id = :id FOR SHARE").param("id", showId).query(Long.class).single();
+        }
+
+        @Override
+        public void exclusive(long showId) {
+            db.jdbc.sql("SELECT id FROM shows WHERE id = :id FOR UPDATE").param("id", showId).query(Long.class).single();
+        }
+    }));
+    private static final Method OURS = new Method("이 구현 (공유·배타 권고 잠금)", LockCostLab::ours);
+    private static final List<Method> METHODS = List.of(ALL_EXCLUSIVE, ROW_LOCK,
+            new Method("잠금 없이 SERIALIZABLE", LockCostLab::serializable), OURS,
+            new Method("세마포어를 뺀 SERIALIZABLE", db -> new WithoutGate(db, noLock(db), serializableTransactions(db))),
+            new Method("세마포어를 뺀 이 구현", db -> new WithoutGate(db, new ShowLock(db.jdbc), db.serviceTransactions)));
+
     /**
-     * @param cancelSlowest 등록이 멈춘 뒤에야 끝난 취소도 넣는다. 등록이 더 이어졌으면 더 기다렸을 것이다
+     * 한 방법을 한 번 잰 것.
+     *
+     * @param waits 취소가 끝나기까지(ns). 등록이 멈춘 뒤에야 끝난 취소도 넣는다. 등록이 더 이어졌으면 더 기다렸을 것이다
      * @param cancelled 등록이 이어지는 동안 끝난 취소
      * @param refused 너무 오래 기다려서 503으로 답했을 등록과 취소
-     * @param rollbacksPerJoin DB가 되돌려서 다시 한 트랜잭션. 등록 하나에 평균
+     * @param joinsRolledBack DB가 되돌려서 다시 한 등록 트랜잭션
      */
-    private record Cost(String lock, long joinsPerSecond, long cancelMedian, long cancelSlowest, int cancelled, int refused,
-            double rollbacksPerJoin, double rollbacksPerCancel) {
+    private record Cost(int joins, List<Long> waits, int cancelled, int refused, int joinsRolledBack, int cancelsRolledBack) {
+
+        private long joinsPerSecond() {
+            return joins / RUN.toSeconds();
+        }
     }
 
     private int measured;
 
+    /** 여섯 방법을 한 번씩 재는 바퀴를 되풀이한다. 먼저 잰 것과 나중에 잰 것이 갈리지 않게, 바퀴마다 다른 방법부터 시작한다. */
     @Test
     void whatEachLockCostsWhileRegistrationsPourIn() throws Exception {
-        List<Cost> costs = new ArrayList<>();
-        costs.add(measure("등록도 배타로 (권고 잠금)", db -> server(db, new ShowLock(db.jdbc) {
-            @Override
-            public void shared(long showId) {
-                exclusive(showId);
+        Map<Method, List<Cost>> costs = METHODS.stream().collect(Collectors.toMap(Function.identity(), one -> new ArrayList<>()));
+        for (int pass = 0; pass < PASSES; pass++) {
+            for (int i = 0; i < METHODS.size(); i++) {
+                Method method = METHODS.get((pass + i) % METHODS.size());
+                costs.get(method).add(measure(method));
             }
-        })));
-        costs.add(measure("공연 행에 FOR SHARE / FOR UPDATE", db -> server(db, new ShowLock(db.jdbc) {
-            @Override
-            public void shared(long showId) {
-                db.jdbc.sql("SELECT id FROM shows WHERE id = :id FOR SHARE").param("id", showId).query(Long.class).single();
-            }
-
-            @Override
-            public void exclusive(long showId) {
-                db.jdbc.sql("SELECT id FROM shows WHERE id = :id FOR UPDATE").param("id", showId).query(Long.class).single();
-            }
-        })));
-        costs.add(measure("잠금 없이 SERIALIZABLE", LockCostLab::serializable));
-        Cost ours = measure("이 구현 (공유·배타 권고 잠금)", LockCostLab::ours);
-        costs.add(ours);
-        costs.add(measure("세마포어를 뺀 SERIALIZABLE", db -> new WithoutGate(db, noLock(db), serializableTransactions(db))));
-        costs.add(measure("세마포어를 뺀 이 구현", db -> new WithoutGate(db, new ShowLock(db.jdbc), db.serviceTransactions)));
+        }
         report(costs);
 
-        assertThat(ours.joinsPerSecond()).isGreaterThan(costs.getFirst().joinsPerSecond());
-        assertThat(ours.refused()).isZero();
+        assertThat(median(costs.get(OURS), Cost::joinsPerSecond))
+                .isGreaterThan(median(costs.get(ALL_EXCLUSIVE), Cost::joinsPerSecond));
+        assertThat(costs.get(OURS)).allSatisfy(cost -> assertThat(cost.refused()).isZero());
     }
 
     /**
@@ -250,7 +274,7 @@ class LockCostLab {
                 joining.add(threads.submit(() -> {
                     while (sent.getAndIncrement() < people) {
                         ROLLED_BACK.set(0);
-                        server.join(showId, UUID.randomUUID().toString(), "1");
+                        server.join(showId, UUID.randomUUID().toString(), 1, "1");
                         int order = joined.getAndIncrement();
                         line.joinedAt().set(order, System.nanoTime() - opened);
                         line.rolledBack().set(order, ROLLED_BACK.get());
@@ -342,7 +366,7 @@ class LockCostLab {
                     boolean busy = false;
                     for (boolean joined = false; !joined; ) {
                         try {
-                            server.join(showId, userId, "1");
+                            server.join(showId, userId, 1, "1");
                             joined = true;
                         } catch (PessimisticLockingFailureException e) {
                             busy = true;
@@ -374,45 +398,52 @@ class LockCostLab {
                 request.get();
             }
         }
-        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW)).isEmpty();
+        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW, 2)).isEmpty();
         return everyoneJoined;
     }
 
-    private record Backlog(int offers, int handedOver, int extended, int turns, long longestTurn, long total, Long neighbour) {
+    /** @param seats 제안 하나의 좌석 */
+    private record Backlog(int offers, int seats, int handedOver, int extended, int turns, long longestTurn, long total,
+            Long neighbour) {
     }
 
     /**
      * 한 공연의 제안 수천 개가 같은 때에 마감되면 스위퍼는 50개씩 나눠 넘긴다. 한 번에 공연 잠금을 얼마나 쥐는지, 다 넘기는 데 얼마나
      * 걸리는지 잰다. 10초를 넘기면 뒤쪽은 서버가 모두 멈췄던 것으로 보고 시간을 새로 주게 되므로 그 수도 센다. 바로 뒤에 제안 하나가 마감된 다른
      * 공연도 두고, 그 하나가 얼마나 기다리는지 본다.
+     *
+     * <p>50개는 제안의 수라서, 넷이 온 일행의 제안이 마감되고 혼자 온 사람들이 기다리면 한 번에 200개를 새로 제안한다. 그런 줄도 하나 잰다.
      */
     @Test
     void howLongABacklogOfExpiredOffersTakes() throws Exception {
         List<Backlog> backlogs = new ArrayList<>();
-        for (int offers : new int[] {100, 1_000, 5_000, 10_000}) {
-            try (LabDatabase db = new LabDatabase("backlog_" + offers, 2)) {
-                backlogs.add(clear(db, offers));
+        for (int[] scene : new int[][] {{100, 1}, {1_000, 1}, {5_000, 1}, {10_000, 1}, {1_000, 4}}) {
+            try (LabDatabase db = new LabDatabase("backlog_" + scene[0] + "_" + scene[1], 2)) {
+                backlogs.add(clear(db, scene[0], scene[1]));
                 System.out.println(backlogs.getLast());
             }
         }
-        StringBuilder csv = new StringBuilder("한꺼번에 마감된 제안,다음 사람에게 넘긴 제안,시간을 새로 준 제안,나눠서 한 횟수,"
-                + "공연 잠금을 가장 오래 쥔 시간(ms),다 넘기기까지(ms),그동안 다른 공연의 제안 하나를 넘기기까지(ms)\n");
-        backlogs.forEach(backlog -> csv.append("%d,%d,%d,%d,%d,%d,%d%n".formatted(backlog.offers(), backlog.handedOver(),
-                backlog.extended(), backlog.turns(), backlog.longestTurn(), backlog.total(), backlog.neighbour())));
+        StringBuilder csv = new StringBuilder("한꺼번에 마감된 제안,제안 하나의 좌석,혼자 기다리던 다음 사람에게 간 제안,"
+                + "시간을 새로 준 제안,나눠서 한 횟수,공연 잠금을 가장 오래 쥔 시간(ms),다 넘기기까지(ms),"
+                + "그동안 다른 공연의 제안 하나를 넘기기까지(ms)\n");
+        backlogs.forEach(backlog -> csv.append("%d,%d,%d,%d,%d,%d,%d,%d%n".formatted(backlog.offers(), backlog.seats(),
+                backlog.handedOver(), backlog.extended(), backlog.turns(), backlog.longestTurn(), backlog.total(),
+                backlog.neighbour())));
         System.out.println(csv);
         Files.writeString(Path.of("docs/results/backlog.csv"), csv);
         assertThat(backlogs.get(1).handedOver()).isEqualTo(1_000);
+        assertThat(backlogs.getLast().handedOver()).isEqualTo(4_000);
         assertThat(backlogs).allSatisfy(backlog -> {
             assertThat(backlog.longestTurn()).isLessThan(1_000);
             assertThat(backlog.neighbour()).isLessThan(2_000);
         });
     }
 
-    /** 제안 {@code offers}개가 방금 마감됐고 그 뒤에 같은 수의 사람이 기다리는 공연 하나, 하나만 그런 공연 하나. 스위퍼 하나가 한 바퀴 돈다. */
-    private static Backlog clear(LabDatabase db, int offers) {
-        long crowded = everyOfferJustExpired(db, offers);
-        long neighbour = everyOfferJustExpired(db, 1);
-        db.jdbc.sql("ANALYZE").update();
+    /** 제안 {@code offers}개가 방금 마감됐고 그 좌석만큼의 사람이 혼자 와서 기다리는 공연 하나, 하나만 그런 공연 하나. 스위퍼 하나가 한 바퀴 돈다. */
+    private static Backlog clear(LabDatabase db, int offers, int seatsPerOffer) {
+        long crowded = everyOfferJustExpired(db, offers, seatsPerOffer);
+        db.jdbc.sql("ANALYZE").update(); // 다음 공연의 마감보다 먼저 한다. 통계를 만드는 동안 기다린 것으로 세면 안 된다
+        long neighbour = everyOfferJustExpired(db, 1, 1);
 
         List<Long> turns = new ArrayList<>();
         long started = System.nanoTime();
@@ -422,7 +453,9 @@ class LockCostLab {
             public int expireOverdue(long show, int limit) {
                 long from = System.nanoTime();
                 int handled = super.expireOverdue(show, limit);
-                turns.add((System.nanoTime() - from) / 1_000_000);
+                if (show == crowded) {
+                    turns.add((System.nanoTime() - from) / 1_000_000);
+                }
                 return handled;
             }
         });
@@ -434,48 +467,57 @@ class LockCostLab {
                                max(extract(epoch FROM ended_at - expires_at) * 1000) FILTER (WHERE show_id = :neighbour) AS neighbour
                         FROM assignments
                         """).param("crowded", crowded).param("neighbour", neighbour)
-                .query((rs, row) -> new Backlog(offers, rs.getInt("handed_over"), rs.getInt("extended"), turns.size(),
-                        turns.stream().max(Long::compare).orElseThrow(), total,
+                .query((rs, row) -> new Backlog(offers, seatsPerOffer, rs.getInt("handed_over"), rs.getInt("extended"),
+                        turns.size(), turns.stream().max(Long::compare).orElseThrow(), total,
                         rs.getObject("neighbour") == null ? null : rs.getLong("neighbour"))).single();
     }
 
-    private static long everyOfferJustExpired(LabDatabase db, int offers) {
+    /** 10분 전에 알린 제안들이다. 알리지 못했거나 방금 알린 사람은 시간이 지나도 줄을 떠나지 않아서, 좌석이 다음 사람에게 가지 않는다. */
+    private static long everyOfferJustExpired(LabDatabase db, int offers, int seatsPerOffer) {
         long showId = db.jdbc.sql("""
-                        INSERT INTO shows (title, offers_close_at) VALUES ('backlog', now() + interval '1 day') RETURNING id
+                        INSERT INTO shows (title, offers_close_at, max_party) VALUES ('backlog', now() + interval '1 day', 4)
+                        RETURNING id
                         """).query(Long.class).single();
-        db.jdbc.sql("INSERT INTO seats (show_id, label) SELECT :id, 'S' || n FROM generate_series(1, :offers) n ORDER BY n")
-                .param("id", showId).param("offers", offers).update();
+        int seats = offers * seatsPerOffer;
+        db.jdbc.sql("INSERT INTO seats (show_id, label, position) SELECT :id, 'S' || n, n FROM generate_series(1, :seats) n")
+                .param("id", showId).param("seats", seats).update();
         db.jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, status, joined_at)
+                        INSERT INTO waitings (show_id, user_id, party_size, status, offers, joined_at)
                         SELECT :id, CASE WHEN n <= :offers THEN 'late-' ELSE 'next-' END || n,
-                               CASE WHEN n <= :offers THEN 'OFFERED' ELSE 'WAITING' END, now()
-                        FROM generate_series(1, 2 * :offers) n ORDER BY n
-                        """).param("id", showId).param("offers", offers).update();
+                               CASE WHEN n <= :offers THEN :seatsPerOffer ELSE 1 END,
+                               CASE WHEN n <= :offers THEN 'OFFERED' ELSE 'WAITING' END,
+                               CASE WHEN n <= :offers THEN 1 ELSE 0 END, now()
+                        FROM generate_series(1, :offers + :seats) n ORDER BY n
+                        """)
+                .param("id", showId).param("offers", offers).param("seats", seats).param("seatsPerOffer", seatsPerOffer)
+                .update();
         db.jdbc.sql("""
-                        INSERT INTO assignments (show_id, seat_id, waiting_id, user_id, status, offered_at, expires_at)
-                        SELECT :id, s.id, w.id, w.user_id, 'OFFERED', now() - interval '1 minute', clock_timestamp()
-                        FROM (SELECT id, row_number() OVER (ORDER BY id) AS n FROM seats WHERE show_id = :id) s
-                        JOIN (SELECT id, user_id, row_number() OVER (ORDER BY id) AS n FROM waitings WHERE show_id = :id) w USING (n)
+                        INSERT INTO assignments (show_id, first_position, seat_count, waiting_id, user_id, status, offered_at,
+                                                 notified_at, expires_at)
+                        SELECT :id, (n - 1) * party_size + 1, party_size, id, user_id, 'OFFERED',
+                               now() - interval '10 minutes', now() - interval '10 minutes', clock_timestamp()
+                        FROM (SELECT *, row_number() OVER (ORDER BY id) AS n FROM waitings
+                              WHERE show_id = :id AND status = 'OFFERED') late
                         """).param("id", showId).update();
         return showId;
     }
 
-    private Cost measure(String lock, Function<LabDatabase, RelayService> server) throws Exception {
+    private Cost measure(Method method) throws Exception {
         try (LabDatabase db = new LabDatabase("cost_" + measured++, 2 * CONNECTIONS_PER_SERVER)) {
-            List<RelayService> servers = List.of(server.apply(db), server.apply(db));
+            List<RelayService> servers = List.of(method.server().apply(db), method.server().apply(db));
             anotherShow(db);
-            Cost cost = measure(lock, db, servers);
-            System.out.println(cost);
+            Cost cost = measure(method.lock(), db, servers);
+            System.out.println(method.lock() + ": 등록 " + cost.joinsPerSecond() + ", 끝난 취소 " + cost.cancelled());
             return cost;
         }
     }
 
     /** 다른 공연 하나와 거기 줄을 선 2만 명. 테이블마다 통계도 만든다. 쓰던 DB라면 autovacuum이 이미 해 두었을 일이다. */
-    private static void anotherShow(LabDatabase db) {
+    static void anotherShow(LabDatabase db) {
         long showId = new ShowStore(db.jdbc).createSoldOut("다른 공연", Instant.now().plus(Duration.ofDays(1)), 1, 100);
         db.jdbc.sql("""
-                        INSERT INTO waitings (show_id, user_id, status, joined_at)
-                        SELECT :id, gen_random_uuid(), 'WAITING', now() FROM generate_series(1, 20000)
+                        INSERT INTO waitings (show_id, user_id, party_size, status, joined_at)
+                        SELECT :id, gen_random_uuid(), 1, 'WAITING', now() FROM generate_series(1, 20000)
                         """).param("id", showId).update();
         db.jdbc.sql("INSERT INTO join_requests SELECT show_id, user_id, '1', id FROM waitings WHERE show_id = :id")
                 .param("id", showId).update();
@@ -504,7 +546,7 @@ class LockCostLab {
                     while (System.nanoTime() < end) {
                         ROLLED_BACK.set(0);
                         try {
-                            server.join(showId, UUID.randomUUID().toString(), "1");
+                            server.join(showId, UUID.randomUUID().toString(), 1, "1");
                         } catch (PessimisticLockingFailureException e) {
                             refused.incrementAndGet();
                             continue;
@@ -541,11 +583,8 @@ class LockCostLab {
             }
         }
         // 잠금을 바꿔도 약속은 똑같이 지켜야 속도만 견줄 수 있다.
-        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW)).isEmpty();
-        waits.sort(null);
-        return new Cost(lock, joined.get() / RUN.toSeconds(), waits.get(waits.size() / 2) / 1_000, waits.getLast() / 1_000,
-                cancelled, refused.get(), (double) joinsRolledBack.get() / joined.get(),
-                (double) cancelsRolledBack / waits.size());
+        assertThat(RelayPromises.broken(JdbcSnapshots.read(db.jdbc, showId), WINDOW, 2)).isEmpty();
+        return new Cost(joined.get(), waits, cancelled, refused.get(), joinsRolledBack.get(), cancelsRolledBack);
     }
 
     private static RelayService server(LabDatabase db, ShowLock lock) {
@@ -575,8 +614,8 @@ class LockCostLab {
         }
 
         @Override
-        public Waiting join(long showId, String userId, String requestId) {
-            return untilItCommits(() -> super.join(showId, userId, requestId));
+        public Waiting join(long showId, String userId, int partySize, String requestId) {
+            return untilItCommits(() -> super.join(showId, userId, partySize, requestId));
         }
 
         @Override
@@ -688,9 +727,11 @@ class LockCostLab {
         }
 
         @Override
-        public Waiting join(long showId, String userId, String requestId) {
-            return locked(showId, lock::shared, (show, now) -> engine.joinIfFull(show, userId, requestId, now))
-                    .orElseGet(() -> locked(showId, lock::exclusive, (show, now) -> engine.join(show, userId, requestId, now)));
+        public Waiting join(long showId, String userId, int partySize, String requestId) {
+            return locked(showId, lock::shared, (show, now) ->
+                    engine.joinIfNothingFits(show, userId, partySize, requestId, now))
+                    .orElseGet(() -> locked(showId, lock::exclusive, (show, now) ->
+                            engine.join(show, userId, partySize, requestId, now)));
         }
 
         @Override
@@ -718,8 +759,8 @@ class LockCostLab {
         }
 
         @Override
-        public Waiting join(long showId, String userId, String requestId) {
-            return enter(1, () -> super.join(showId, userId, requestId));
+        public Waiting join(long showId, String userId, int partySize, String requestId) {
+            return enter(1, () -> super.join(showId, userId, partySize, requestId));
         }
 
         @Override
@@ -743,13 +784,25 @@ class LockCostLab {
         }
     }
 
-    private static void report(List<Cost> costs) throws IOException {
-        StringBuilder csv = new StringBuilder("공연 잠금,1초에 받은 등록,취소 하나가 끝나기까지: 중앙값(ms),가장 오래(ms),"
-                + "등록이 이어지는 동안 끝난 취소,거절한 요청,다시 한 트랜잭션: 등록 하나에(평균),취소 하나에(평균)\n");
-        for (Cost cost : costs) {
-            csv.append("%s,%d,%.1f,%.1f,%d,%d,%.2f,%.2f%n".formatted(cost.lock(), cost.joinsPerSecond(), cost.cancelMedian() / 1e3,
-                    cost.cancelSlowest() / 1e3, cost.cancelled(), cost.refused(), cost.rollbacksPerJoin(),
-                    cost.rollbacksPerCancel()));
+    private static long median(Collection<Cost> costs, ToLongFunction<Cost> what) {
+        return costs.stream().mapToLong(what).sorted().skip(costs.size() / 2).findFirst().orElseThrow();
+    }
+
+    private static void report(Map<Method, List<Cost>> costs) throws IOException {
+        StringBuilder csv = new StringBuilder("공연 잠금,잰 횟수,1초에 받은 등록: 중앙값,가장 적게,가장 많이,"
+                + "등록이 이어지는 10초 동안 끝난 취소: 중앙값,가장 적게,가장 많이,취소 하나가 끝나기까지: 중앙값(ms),가장 오래(ms),"
+                + "거절한 요청(모두),시간을 잰 취소(모두),되돌려져 다시 한 취소(모두),되돌려져 다시 한 등록(등록 하나에 평균)\n");
+        for (Method method : METHODS) {
+            List<Cost> runs = costs.get(method);
+            LongSummaryStatistics joins = runs.stream().mapToLong(Cost::joinsPerSecond).summaryStatistics();
+            LongSummaryStatistics cancelled = runs.stream().mapToLong(Cost::cancelled).summaryStatistics();
+            List<Long> waits = runs.stream().flatMap(run -> run.waits().stream()).sorted().toList();
+            csv.append("%s,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f,%d,%d,%d,%.2f%n".formatted(method.lock(), runs.size(),
+                    median(runs, Cost::joinsPerSecond), joins.getMin(), joins.getMax(),
+                    median(runs, Cost::cancelled), cancelled.getMin(), cancelled.getMax(),
+                    waits.get(waits.size() / 2) / 1e6, waits.getLast() / 1e6, runs.stream().mapToInt(Cost::refused).sum(),
+                    waits.size(), runs.stream().mapToInt(Cost::cancelsRolledBack).sum(),
+                    (double) runs.stream().mapToInt(Cost::joinsRolledBack).sum() / runs.stream().mapToInt(Cost::joins).sum()));
         }
         System.out.println(csv);
         Files.writeString(Path.of("docs/results/cost.csv"), csv);

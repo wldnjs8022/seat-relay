@@ -11,6 +11,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.time.Duration;
@@ -30,8 +31,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/shows")
 class ShowController {
 
-    record NewShow(@NotBlank @Size(max = 60) @Pattern(regexp = "\\P{Cntrl}*") String title, @Min(1) @Max(26) int rows,
-            @Min(1) @Max(40) int seatsPerRow, @Min(1) @Max(7 * 24 * 60) int closesInMinutes) {
+    /** @param bookings 예매 하나가 산 좌석의 수. 줄마다 이 차례로 되풀이한다. 없으면 모두 한 장씩 샀다. */
+    record NewShow(@NotBlank @Size(max = 60) @Pattern(regexp = "\\P{Cntrl}*") String title,
+            @NotNull @Min(1) @Max(26) Integer rows, @NotNull @Min(1) @Max(40) Integer seatsPerRow,
+            @NotNull @Min(1) @Max(7 * 24 * 60) Integer closesInMinutes,
+            @Size(min = 1, max = 40) List<@NotNull @Min(1) @Max(4) Integer> bookings) {
     }
 
     private final ShowStore shows;
@@ -51,7 +55,8 @@ class ShowController {
     @ResponseStatus(HttpStatus.CREATED)
     Show create(@Valid @RequestBody NewShow request) {
         Instant closeAt = Instant.now().plus(Duration.ofMinutes(request.closesInMinutes()));
-        long showId = shows.createSoldOut(request.title(), closeAt, request.rows(), request.seatsPerRow());
+        List<Integer> bookings = request.bookings() == null ? List.of(1) : request.bookings();
+        long showId = shows.createSoldOut(request.title(), closeAt, request.rows(), request.seatsPerRow(), bookings);
         return shows.findWithDbTime(showId).orElseThrow().show();
     }
 

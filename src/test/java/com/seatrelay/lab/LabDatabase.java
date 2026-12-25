@@ -18,7 +18,7 @@ final class LabDatabase implements AutoCloseable {
 
     /** 로그 줄마다 데이터베이스 이름을 적게 해서, 함께 도는 실험끼리 섞이지 않게 센다. 그다음은 트랜잭션 번호다. 아직 아무것도 쓰지 않았으면 0이다. */
     private static final PostgreSQLContainer SERVER = new PostgreSQLContainer(TestcontainersConfiguration.POSTGRES_IMAGE)
-            .withCommand("postgres", "-c", "log_line_prefix=%d %x ", "-c", "max_connections=200");
+            .withCommand("postgres", "-c", "log_line_prefix=%d %x ", "-c", "max_connections=300");
 
     static {
         // 생성자에서 켜면 나란히 시작한 실험 둘이 저마다 컨테이너를 켜려 든다.
@@ -86,18 +86,16 @@ final class LabDatabase implements AutoCloseable {
         return new Cut(lines.size(), lines.stream().filter(line -> !line.startsWith(name + " 0 ")).count());
     }
 
-    /** 배정 테이블의 CHECK와 유니크 인덱스를 뺀다. 약속을 어기는 구현이 무엇을 어기는지 끝까지 보려는 것이다. */
+    /** 배정 테이블의 CHECK와 제외 제약, 유니크 인덱스를 뺀다. 약속을 어기는 구현이 무엇을 어기는지 끝까지 보려는 것이다. */
     void dropConstraints() {
-        for (String check : jdbc.sql("""
-                        SELECT conname FROM pg_constraint WHERE conrelid = 'assignments'::regclass AND contype = 'c'
+        for (String constraint : jdbc.sql("""
+                        SELECT conname FROM pg_constraint WHERE conrelid = 'assignments'::regclass AND contype IN ('c', 'x')
                         """).query(String.class).list()) {
-            jdbc.sql("ALTER TABLE assignments DROP CONSTRAINT " + check).update();
+            jdbc.sql("ALTER TABLE assignments DROP CONSTRAINT " + constraint).update();
         }
-        for (String index : List.of("assignments_one_live_per_seat", "assignments_one_open_offer_per_waiting",
-                "assignments_never_same_seat_twice")) {
-            jdbc.sql("DROP INDEX " + index).update();
-        }
-        jdbc.sql("CREATE INDEX ON assignments (seat_id, waiting_id)").update();
+        jdbc.sql("DROP INDEX assignments_one_open_offer_per_waiting").update();
+        // 어떤 좌석을 제안받았던 사람인지 찾는 데 쓰던 제외 제약의 인덱스도 함께 없어졌다.
+        jdbc.sql("CREATE INDEX ON assignments (waiting_id)").update();
     }
 
     @Override
