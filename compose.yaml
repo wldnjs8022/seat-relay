@@ -22,7 +22,7 @@ x-app: &app
     db:
       condition: service_healthy
   healthcheck:
-    test: curl -fs http://localhost:8090/actuator/health
+    test: wget -qO /dev/null http://127.0.0.1:8090/actuator/health
     interval: 2s
     timeout: 2s
     start_period: 60s
@@ -62,7 +62,7 @@ services:
     ports:
       - "127.0.0.1:8092:8092"
     healthcheck:
-      test: curl -fs http://localhost:8092/mode
+      test: wget -qO /dev/null http://127.0.0.1:8092/mode
       interval: 2s
       timeout: 2s
       start_period: 30s

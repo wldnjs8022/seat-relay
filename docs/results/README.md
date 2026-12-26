@@ -1,12 +1,12 @@
 # 실험 결과
 
-실험은 모두 `src/test/java/com/seatrelay/lab`에 있는 JUnit 테스트다. 다 돌리는 데 한 시간쯤 걸려서(실험 1과 8이 15분 남짓, 실험 2와 6이 10분쯤이다) 빌드에는 넣지 않고 따로 돌린다. JDK 21과 Docker만 있으면 된다. 돌리면 이 폴더의 CSV를 새 결과로 덮어쓴다. 맥에서는 Docker가 이따금 DB의 시계를 뒤로 맞춘다. 그 순간이 실험과 겹치면 검사기(`RelayPromises`)가 지킨 약속도 어긴 것으로 셀 수 있다.
+실험은 모두 `src/test/java/com/seatrelay/lab`에 있는 JUnit 테스트다. 다 돌리는 데 한 시간쯤 걸려서(실험 1과 8이 15분 남짓, 실험 2와 6이 10분쯤이다) 빌드에는 넣지 않고 따로 돌린다. JDK 25와 Docker만 있으면 된다. 돌리면 이 폴더의 CSV를 새 결과로 덮어쓴다. 맥에서는 Docker가 이따금 DB의 시계를 뒤로 맞춘다. 그 순간이 실험과 겹치면 검사기(`RelayPromises`)가 지킨 약속도 어긴 것으로 셀 수 있다.
 
 ```bash
 ./gradlew raceLab costLab windowLab crashLab partyLab countingLab noticeCrashLab noticeCostLab
 ```
 
-아래 숫자는 Apple M5(10코어, 메모리 24GB), macOS 26.6, OpenJDK 21에서 잰 것이다. PostgreSQL 18.4는 Docker에서 돌렸다.
+아래 숫자는 Apple M5(10코어, 메모리 24GB), macOS 26.6, OpenJDK 21에서 잰 것이다. PostgreSQL 18.4는 Docker에서 돌렸다. 그 뒤에 서버와 실험을 모두 JDK 25로 올렸다([설계 6절](../design.md#막-뜬-서버가-굳었을-때)). 요청을 겹치게 쏘는 실험 1과 서버를 죽이고 멈추는 실험 4와 7은 25로도 돌려 결론이 같은 것을 확인했지만, 숫자는 21에서 잰 그대로 두었다.
 
 | | 물은 것 | 답 |
 | --- | --- | --- |

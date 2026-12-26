@@ -9,7 +9,8 @@ version = '0.1.0'
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+        // 21로 낮추지 않는다. 막 뜬 서버에 요청이 몰리면 아주 드물게 가상 스레드들이 서로를 기다리다 영원히 굳는다(docs/design.md 6절).
+        languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
