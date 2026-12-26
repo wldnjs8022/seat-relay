@@ -32,4 +32,4 @@
 
 ## 기술
 
-Java 21, Spring Boot 4.1, PostgreSQL 18, Flyway, Testcontainers, GitHub Actions. 화면은 빌드 도구 없이 HTML, CSS, JavaScript만 쓴다.
+Java 25, Spring Boot 4.1, PostgreSQL 18, Flyway, Testcontainers, GitHub Actions. 화면은 빌드 도구 없이 HTML, CSS, JavaScript만 쓴다.
